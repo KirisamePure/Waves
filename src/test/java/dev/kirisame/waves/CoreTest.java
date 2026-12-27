@@ -21,6 +21,17 @@ public final class CoreTest {
 
     private static boolean close(double a, double b) { return Math.abs(a - b) < 1e-8; }
 
+    private static dev.kirisame.waves.math.SwashSolver channel(float[] bed) {
+        var flow = new dev.kirisame.waves.math.SwashSolver(bed.length);
+        for (int i = 0; i < bed.length; i++) { flow.ground[i] = bed[i]; flow.right[i] = i + 1 < bed.length ? i + 1 : -1; }
+        flow.sea[0] = true;
+        return flow;
+    }
+    private static void run(dev.kirisame.waves.math.SwashSolver flow, float tide, double seconds) {
+        flow.head[0] = tide;
+        for (int i = 0; i < seconds * 20; i++) { flow.beginTick(); flow.step(.025f, .25f, .7f); flow.step(.025f, .25f, .7f); }
+    }
+
     public static void main(String[] args) throws Exception {
         check(close(WaveMath.weatherMultiplier(0, 0, 1.6, 5), 1), "clear-weather baseline");
         check(close(WaveMath.weatherMultiplier(1, 0, 1.6, 5), 1.6), "rain target");
@@ -114,43 +125,42 @@ public final class CoreTest {
         float[][] dry = {{0, -1}, {1, -1}, {0, -2}};
         check(dev.kirisame.waves.math.SurfaceClip.clip(dry, 3, 1, clipped) == 0, "dry triangles emit no hidden lifted water plate");
 
-        // A raised bank blocks a lower basin behind it; inland oscillations are deliberately absent.
-        int[][] channel = {{1}, {0, 2}, {1, 3}, {2, 4}, {3}};
-        float[] bed = {0, 1, 2, 0, 0}, tide = {1.5f, 0, 0, 0, 0};
-        boolean[] seaSources = {true, false, false, false, false};
-        var blocked = dev.kirisame.waves.math.RunupFlow.solve(bed, seaSources, tide, channel, .25f, 8, .035f);
-        check(Float.isFinite(blocked.head()[1]) && !Float.isFinite(blocked.head()[2]) && !Float.isFinite(blocked.head()[3]),
-                "dry inland basin cannot create water below a blocking crest");
-        tide[0] = 2.5f;
-        var overtopped = dev.kirisame.waves.math.RunupFlow.solve(bed, seaSources, tide, channel, .25f, 8, .035f);
-        check(Float.isFinite(overtopped.head()[4]) && overtopped.head()[4] < overtopped.head()[0],
-                "overtopping feeds a connected run-up from the ocean with head loss");
-        tide[0] = .8f;
-        var receded = dev.kirisame.waves.math.RunupFlow.solve(bed, seaSources, tide, channel, .25f, 8, .035f);
-        check(!Float.isFinite(receded.head()[1]) && !Float.isFinite(receded.head()[4]),
-                "a receding ocean cannot leave an independent inland wave generator");
-        tide[0] = 2.5f;
-        var limited = dev.kirisame.waves.math.RunupFlow.solve(bed, seaSources, tide, channel, .25f, .5f, .035f);
-        check(Float.isFinite(limited.head()[2]) && !Float.isFinite(limited.head()[3]), "connected run-up respects graph travel reach");
-        boolean[] twoSeas = {true, false, false, false, true};
-        tide[4] = .5f;
-        var fixedSea = dev.kirisame.waves.math.RunupFlow.solve(bed, twoSeas, tide, channel, .25f, 8, .035f);
-        check(close(fixedSea.head()[4], .5), "incoming run-up never raises a lower original ocean boundary");
         check(close(dev.kirisame.waves.math.RunupFlow.triangle(1, 3, 5, 7, 0, .25), 2)
                 && close(dev.kirisame.waves.math.RunupFlow.triangle(1, 3, 5, 7, 1, .25), 4),
                 "both original ocean edges interpolate exactly at fractional shore vertices");
+        check(ShoreMath.shoal(-1, 0, 3) > -.45 && ShoreMath.shoal(1, 0, 3) > .7, "shallow troughs stay above the bed while crests keep their height");
+        check(close(ShoreMath.shoal(-.8, 9, 3), -.8) && close(ShoreMath.shoal(.8, 9, 3), .8), "open water shape is unchanged");
 
-        double[] neverArrived = new double[5]; java.util.Arrays.fill(neverArrived, Double.POSITIVE_INFINITY);
-        var arrival = dev.kirisame.waves.math.RunupFlow.arrivals(overtopped.head(), seaSources, channel, neverArrived, 10, .25, 2);
-        check(close(arrival[1], 10.125) && close(arrival[4], 10.5), "an overtopping front travels inland instead of appearing everywhere at once");
-        var continued = dev.kirisame.waves.math.RunupFlow.arrivals(overtopped.head(), seaSources, channel, arrival, 10.05, .25, 2);
-        check(close(continued[4], arrival[4]), "pending front arrival is stable between frames");
-        var dried = dev.kirisame.waves.math.RunupFlow.arrivals(receded.head(), seaSources, channel, continued, 11, .25, 2);
-        check(!Double.isFinite(dried[4]), "an ocean-disconnected basin loses its pending front");
-
-        boolean[] visibleFront = dev.kirisame.waves.math.RunupFlow.visible(new float[]{2, .5f, 2, 2, 2}, bed, seaSources, channel);
-        check(visibleFront[0] && !visibleFront[2] && !visibleFront[4],
-                "a not-yet-filled or retreated connecting strip cannot leave a visible inland water island");
+        // sea | low bank | high bank | low basin | low basin
+        float[] bed = {-10, 1, 2, 0, 0};
+        var blocked = channel(bed); run(blocked, 1.5f, 4);
+        check(blocked.depth[1] > .3 && blocked.depth[2] == 0 && blocked.depth[3] == 0, "dry inland basin cannot create water below a blocking crest");
+        var over = channel(bed); over.head[0] = 2.5f; over.beginTick(); over.step(.025f, .25f, .7f);
+        check(over.depth[1] > 0 && over.depth[4] == 0, "an overtopping front travels inland instead of appearing everywhere at once");
+        run(over, 2.5f, 4);
+        check(over.depth[2] > 0 && over.depth[4] > 0, "overtopping feeds a connected run-up from the ocean");
+        check(over.head[0] == 2.5f && over.depth[0] == 0, "run-up never moves the original ocean boundary");
+        run(over, .5f, 25); // Even the two-block-deep basin soaks away.
+        check(over.depth[1] == 0 && over.depth[2] == 0 && over.depth[3] == 0 && over.depth[4] == 0, "a receding ocean drains the bank and leaves no inland pool");
+        check(over.wet[1] < 1 && over.wet[1] >= 0, "drained ground dries gradually");
+        float[] flat = new float[40]; flat[0] = -10;
+        var limited = channel(flat);
+        for (int i = 1; i < 40; i++) limited.sink[i] = i > 12 ? 7 : 0;
+        run(limited, .8f, 6);
+        check(limited.depth[4] > limited.depth[12] && limited.depth[39] < .02, "run-up thins out towards the configured reach");
+        var random = new java.util.Random(4); boolean bounded = true;
+        var rough = new dev.kirisame.waves.math.SwashSolver(20 * 20);
+        for (int i = 0; i < 400; i++) {
+            rough.sea[i] = i % 20 < 3; rough.ground[i] = rough.sea[i] ? -10 : random.nextInt(3) * .5f;
+            rough.right[i] = i % 20 < 19 ? i + 1 : -1; rough.down[i] = i < 380 ? i + 20 : -1;
+        }
+        for (int step = 0; step < 4000; step++) {
+            for (int i = 0; i < 400; i++) if (rough.sea[i]) rough.head[i] = (float) (1.6 * Math.sin(step * .05 + i / 20 * .4));
+            if (step % 2 == 0) rough.beginTick();
+            rough.step(.025f, .25f, .7f);
+            for (int i = 0; i < 400; i++) bounded &= rough.depth[i] >= 0 && rough.depth[i] < 3 && rough.foam[i] >= 0 && rough.foam[i] <= 1;
+        }
+        check(bounded, "100 seconds of storm swash on rough ground stay finite, non-negative and bounded");
 
         WavesConfig config = new WavesConfig();
         config.amplitude = Double.NaN; config.speed = -1; config.wavelength = 0;

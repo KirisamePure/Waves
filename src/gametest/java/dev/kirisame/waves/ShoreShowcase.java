@@ -1,0 +1,127 @@
+package dev.kirisame.waves;
+
+import dev.kirisame.waves.config.WavesConfig;
+import dev.kirisame.waves.iris.ShoreField;
+import dev.kirisame.waves.render.RunupSurface;
+import java.util.Arrays;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
+import net.fabricmc.fabric.api.event.Event;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.client.gui.screen.world.WorldCreator;
+import net.minecraft.registry.RegistryKeys;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.biome.BiomeKeys;
+import net.minecraft.world.gen.WorldPresets;
+
+/**
+ * Repeatable thunderstorm coast for before/after comparison (WAVES_SHOWCASE=1, or iris for the shader fixture). Times the Waves listeners from
+ * outside through event phases, so the same file measures any revision. Test Mod only.
+ */
+final class ShoreShowcase {
+    private static final Identifier BEFORE = Identifier.of("waves-test", "before"), AFTER = Identifier.of("waves-test", "after");
+    private static final class Timer {
+        final String name; final long[] samples = new long[4096]; int count; long start;
+        Timer(String name) { this.name = name; }
+        void begin() { start = System.nanoTime(); }
+        void end() { if (count < samples.length) samples[count++] = System.nanoTime() - start; }
+        void report() {
+            if (count == 0) return;
+            long[] sorted = Arrays.copyOf(samples, count); Arrays.sort(sorted);
+            WavesClient.LOGGER.info(String.format("SHOWCASE_PERF %s n=%d mean=%.3fms median=%.3fms p95=%.3fms max=%.3fms", name, count,
+                    Arrays.stream(sorted).average().orElse(0) / 1e6, sorted[count / 2] / 1e6, sorted[count * 95 / 100] / 1e6, sorted[count - 1] / 1e6));
+        }
+    }
+    private static final Timer EXTRACT = new Timer("extract"), DRAW = new Timer("draw"), TICK = new Timer("tick");
+
+    private static void around(Event<?> event) {
+        event.addPhaseOrdering(BEFORE, Event.DEFAULT_PHASE);
+        event.addPhaseOrdering(Event.DEFAULT_PHASE, AFTER);
+    }
+
+    private static double bump(double x, double z) {
+        return Math.sin(x * .31 + 1.3 * Math.sin(z * .17)) + .7 * Math.sin(z * .43 + x * .19) + .5 * Math.sin(x * .83 - z * .71);
+    }
+
+    /** Top solid block: shelving bed, ragged shoreline, low terraces and a few boulders. */
+    private static int top(int x, int z) {
+        double s = x + 3.2 * Math.sin(z * .16) + 1.1 * bump(x, z);
+        if (s > 14) return 56;
+        if (s > 9) return 59;
+        if (s > 4) return 60;
+        if (s > 0) return 61;
+        if (s > -8) return bump(x * 2.1, z * 1.7) > 1.75 ? 63 : 62;
+        return bump(x * 1.3, z * 1.1) > 1.2 ? 64 : 63;
+    }
+
+    private static void ticks(long value) {
+        try { var field = WavesClient.class.getDeclaredField("ticks"); field.setAccessible(true); field.setLong(null, value); }
+        catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+
+    static void run(ClientGameTestContext context) {
+        context.runOnClient(client -> {
+            WavesClient.config = new WavesConfig();
+            WavesClient.config.transitionSeconds = .25;
+            client.options.pauseOnLostFocus = false; client.options.hudHidden = true;
+            client.options.getViewDistance().setValue(6);
+            if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris")) IrisTestSupport.disable();
+            around(WorldRenderEvents.END_EXTRACTION); around(WorldRenderEvents.END_MAIN); around(ClientTickEvents.END_CLIENT_TICK);
+            WorldRenderEvents.END_EXTRACTION.register(BEFORE, c -> EXTRACT.begin());
+            WorldRenderEvents.END_EXTRACTION.register(AFTER, c -> EXTRACT.end());
+            WorldRenderEvents.END_MAIN.register(BEFORE, c -> DRAW.begin());
+            WorldRenderEvents.END_MAIN.register(AFTER, c -> DRAW.end());
+            ClientTickEvents.END_CLIENT_TICK.register(BEFORE, c -> TICK.begin());
+            ClientTickEvents.END_CLIENT_TICK.register(AFTER, c -> TICK.end());
+        });
+        try (var world = context.worldBuilder().adjustSettings(creator -> creator.setWorldType(new WorldCreator.WorldType(
+                creator.getGeneratorOptionsHolder().getCombinedRegistryManager().getOrThrow(RegistryKeys.WORLD_PRESET)
+                        .getOrThrow(WorldPresets.DEFAULT)))).create()) {
+            var server = world.getServer();
+            BlockPos o = server.computeOnServer(s -> s.getOverworld().locateBiome(e -> e.matchesKey(BiomeKeys.DEEP_OCEAN),
+                    new BlockPos(2048, 63, -2048), 6400, 64, 64).getFirst());
+            server.runCommand("gamemode spectator @a");
+            server.runCommand("tp @a " + (o.getX() - 6) + " 67 " + (o.getZ() + 2) + " -50 24");
+            server.runCommand("time set noon"); server.runCommand("gamerule doDaylightCycle false");
+            server.runCommand("weather thunder 6000");
+            context.waitFor(client -> client.world.getBlockState(new BlockPos(o.getX() + 40, 62, o.getZ())).isOf(Blocks.WATER), 1200);
+            server.runOnServer(s -> {
+                var w = s.getOverworld(); var pos = new BlockPos.Mutable();
+                for (int x = -44; x < 24; x++) for (int z = -44; z < 44; z++) {
+                    int top = top(x, z);
+                    for (int y = 55; y <= 66; y++) {
+                        BlockState state = y <= top ? (y >= 63 ? Blocks.STONE : Blocks.GRAVEL).getDefaultState()
+                                : y <= 62 ? Blocks.WATER.getDefaultState() : Blocks.AIR.getDefaultState();
+                        w.setBlockState(pos.set(o.getX() + x, y, o.getZ() + z), y < 60 && y <= top ? Blocks.STONE.getDefaultState() : state,
+                                Block.NOTIFY_LISTENERS | Block.FORCE_STATE);
+                    }
+                }
+            });
+            context.waitFor(client -> client.world.getThunderGradient(1) > .99 && WavesClient.amplitude() > 1.55, 1800);
+            if ("iris".equals(System.getenv("WAVES_SHOWCASE"))) { context.runOnClient(client -> IrisTestSupport.enableFixture()); context.waitTicks(20); }
+            context.takeScreenshot("showcase-warmup");
+            context.waitTicks(40);
+            context.waitFor(client -> ShoreField.ready() && RunupSurface.candidateCount() > 0, 400);
+            double[][] views = {{-6, 67, 2, -50, 24}, {-9, 65, -14, -25, 12}, {8, 66, 6, 75, 16}};
+            for (int v = 0; v < views.length; v++) {
+                double[] p = views[v];
+                server.runCommand(String.format("tp @a %.1f %.1f %.1f %.1f %.1f", o.getX() + p[0], p[1], o.getZ() + p[2], p[3], p[4]));
+                context.waitTicks(20);
+                context.runOnClient(client -> ticks(4000));
+                // Frames follow ticks one by one: the wet front has history and must be animated, not jumped to.
+                for (int f = 0; f < 48; f++) {
+                    context.waitTick();
+                    context.takeScreenshot("showcase-v" + v + "-f" + (f < 10 ? "0" : "") + f);
+                }
+            }
+            context.runOnClient(client -> {
+                EXTRACT.report(); DRAW.report(); TICK.report();
+                WavesClient.LOGGER.info("SHOWCASE_DONE candidates={} wet={} quads={}", RunupSurface.candidateCount(), RunupSurface.wetCount(), RunupSurface.lastDrawnQuads());
+            });
+        }
+    }
+}

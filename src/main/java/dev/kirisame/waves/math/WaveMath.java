@@ -49,6 +49,9 @@ public final class WaveMath {
         return amplitude * normalizedHeight(phases, sharpness, irregularity);
     }
 
+    /** Math.IEEEremainder is a software routine; rint is an intrinsic and precise enough for a sine argument. */
+    private static double wrap(double phase) { return phase - TAU * Math.rint(phase / TAU); }
+
     /** Per-tick sampler reuses coefficients and scratch phases across many shore vertices. */
     public static final class Sampler {
         private final double[] kx = new double[COMPONENTS], kz = new double[COMPONENTS], omega = new double[COMPONENTS];
@@ -65,10 +68,10 @@ public final class WaveMath {
             }
         }
         public double phase(int i, double x, double z, double delay) {
-            return Math.IEEEremainder(kx[i] * x + kz[i] * z + base[i] + omega[i] * delay, TAU);
+            return wrap(kx[i] * x + kz[i] * z + base[i] + omega[i] * delay);
         }
         public double height(double x, double z, double delay) {
-            for (int i = 0; i < COMPONENTS; i++) scratch[i] = Math.IEEEremainder(kx[i] * x + kz[i] * z + base[i] + omega[i] * delay, TAU);
+            for (int i = 0; i < COMPONENTS; i++) scratch[i] = phase(i, x, z, delay);
             return amplitude * normalizedHeight(scratch, sharpness, irregularity);
         }
     }

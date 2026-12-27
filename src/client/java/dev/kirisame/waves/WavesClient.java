@@ -49,6 +49,7 @@ public final class WavesClient implements ClientModInitializer {
             previousWeather = weather;
             weather = WaveMath.approach(weather, targetWeather(client), .05, config.transitionSeconds);
             ShoreField.tick(client);
+            dev.kirisame.waves.render.RunupSurface.tick();
             dev.kirisame.waves.particle.ShoreSpray.tick();
             dev.kirisame.waves.particle.SurfSound.tick(client);
             dev.kirisame.waves.particle.StormWind.tick(client);
@@ -69,6 +70,8 @@ public final class WavesClient implements ClientModInitializer {
         MinecraftClient client = MinecraftClient.getInstance();
         return (ticks + client.getRenderTickCounter().getTickProgress(false)) / 20.0;
     }
+
+    public static double tickSeconds() { return ticks / 20.0; }
 
     public static double amplitude() {
         MinecraftClient client = MinecraftClient.getInstance();

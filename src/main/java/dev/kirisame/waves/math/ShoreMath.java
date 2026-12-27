@@ -38,4 +38,16 @@ public final class ShoreMath {
         double t = Math.clamp(distance / Math.max(.5, fadeDistance * .35), 0, 1);
         return .72 + .28 * t * t * (3 - 2 * t);
     }
+
+    /** Troughs flatten over a wider band than crests, as in shoaling water: the sea no longer drops below its own bed. */
+    public static double troughAttenuation(double distance, double fadeDistance) {
+        double t = Math.clamp(distance / Math.max(.5, fadeDistance), 0, 1);
+        return .38 + .62 * t * t * (3 - 2 * t);
+    }
+
+    /** Smooth crest/trough blend of an amplitude-normalized height. Must match waves_displace in waves.glsl. */
+    public static double shoal(double normalized, double distance, double fadeDistance) {
+        double crest = attenuation(distance, fadeDistance), trough = troughAttenuation(distance, fadeDistance);
+        return .5 * (crest + trough) * normalized + .5 * (crest - trough) * Math.sqrt(normalized * normalized + .0225);
+    }
 }

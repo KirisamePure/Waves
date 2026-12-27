@@ -30,34 +30,41 @@ public final class NativeWaves {
         } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
     }
 
+    /**
+     * Only the translucent pass contains water. Solid and cutout programs stay exactly as Sodium ships them:
+     * a discard in the solid pass would disable early depth rejection for all opaque terrain.
+     */
     public static String patch(Identifier id, String source) {
         if (!id.getNamespace().equals("sodium")) return source;
         if (id.getPath().equals("blocks/block_layer_opaque.vsh")) {
             locations.clear();
             String declarations = resource("waves.glsl").replace("texture2D(", "texture(")
-                    + "\nout vec3 waves_source;\nout vec3 waves_surface;\nout vec3 waves_surface_normal;\nflat out float waves_is_water;\n";
-            source = source.replace("void main()", declarations + "\nvoid main()");
+                    + "\nout vec3 waves_source;\nout vec3 waves_surface;\nout vec3 waves_surface_normal;\nout vec3 waves_light;\nflat out float waves_is_water;\n";
+            source = source.replace("void main()", "#ifdef WAVES_WATER_PASS\n" + declarations + "#endif\nvoid main()");
             source = source.replace("vec3 position = _vert_position + translation;", """
                     vec3 position = _vert_position + translation;
+                    #ifdef WAVES_WATER_PASS
                     waves_is_water = (_material_params & 8u) != 0u ? 1.0 : 0.0;
                     waves_source = position;
+                    waves_light = texture(u_LightTex, _vert_tex_light_coord).rgb;
                     vec3 waveNormal;
                     position = waves_displace(vec4(position, 1.0), vec3(0, 1, 0),
                         waves_is_water > 0.5 ? 1.0 : -1.0, waveNormal).xyz;
                     waves_surface = position;
                     waves_surface_normal = waveNormal;
+                    #endif
                     """);
         } else if (id.getPath().equals("blocks/block_layer_opaque.fsh")) {
-            source = source.replace("void main()", resource("surface_mask.glsl").replace("texture2D(", "texture(") + "\n" + resource("native_water.glsl") + "\nvoid main()");
-            source = source.replace("void main() {", "void main() {\n    if (waves_surface_replace > 0.5 && waves_is_water > 0.5 && waves_cell_covered(waves_surface.xz) > 0.5 && abs(normalize(cross(dFdx(waves_source), dFdy(waves_source))).y) < 0.1) discard;");
-            source = source.replace("fragColor = _linearFog", "color = waves_shade(color);\n    fragColor = _linearFog");
+            source = source.replace("void main()", "#ifdef WAVES_WATER_PASS\n" + resource("surface_mask.glsl").replace("texture2D(", "texture(") + "\n" + resource("native_water.glsl") + "\n#endif\nvoid main()");
+            source = source.replace("void main() {", "void main() {\n#ifdef WAVES_WATER_PASS\n    if (waves_surface_replace > 0.5 && waves_is_water > 0.5 && waves_cell_covered(waves_surface.xz) > 0.5 && abs(normalize(cross(dFdx(waves_source), dFdy(waves_source))).y) < 0.1) discard;\n#endif");
+            source = source.replace("fragColor = _linearFog", "\n#ifdef WAVES_WATER_PASS\n    color = waves_shade(color);\n#endif\n    fragColor = _linearFog");
         }
         return source;
     }
 
     public static void begin(int program) {
         // Iris programs are different and already bind their own uniforms/samplers.
-        if (GL20.glGetUniformLocation(program, "waves_is_native") < 0) return;
+        if (location(program, "waves_is_native") < 0) return;
         lastProgram = program;
         var c = WavesClient.config;
         var camera = MinecraftClient.getInstance().gameRenderer.getCamera().getPos();
@@ -83,6 +90,8 @@ public final class NativeWaves {
         set(program, "waves_foam", c.enabled ? c.foam : 0);
         set(program, "waves_noise_x", camera.x - Math.floor(camera.x / 256) * 256);
         set(program, "waves_noise_z", camera.z - Math.floor(camera.z / 256) * 256);
+        var foam = RunupSurface.foamPattern();
+        GL20.glUniform4f(location(program, "waves_foam_rect"), foam.getMinU(), foam.getMinV(), foam.getMaxU() - foam.getMinU(), foam.getMaxV() - foam.getMinV());
         for (int i = 0; i < WaveMath.COMPONENTS; i++) set(program, "waves_phase_" + i, WavesClient.phase(i));
         int active = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         for (int i = 0; i < 2; i++) {

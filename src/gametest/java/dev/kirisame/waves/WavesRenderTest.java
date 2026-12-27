@@ -126,6 +126,7 @@ public final class WavesRenderTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
+        if (System.getenv("WAVES_SHOWCASE") != null) { ShoreShowcase.run(context); return; }
         String alphaPack = System.getenv("WAVES_ALPHA_PACK");
         if (alphaPack != null && !alphaPack.isBlank()) {
             dev.kirisame.waves.render.ShoreTransparencyTest.run(context, Path.of(alphaPack));

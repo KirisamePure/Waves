@@ -112,11 +112,15 @@ vec4 waves_displace(vec4 vertex, vec3 normal, float material, out vec3 displaced
         float d = waves_distance(vertex.xz);
         vec2 gradient = vec2(waves_distance(vertex.xz + vec2(1, 0)) - waves_distance(vertex.xz - vec2(1, 0)),
                              waves_distance(vertex.xz + vec2(0, 1)) - waves_distance(vertex.xz - vec2(0, 1))) * 0.5;
-        float shoreRange = max(0.5, waves_shore_fade * 0.35);
-        float t = clamp(d / shoreRange, 0.0, 1.0);
-        float attenuation = 0.72 + 0.28 * t * t * (3.0 - 2.0 * t);
-        slope = slope * attenuation + height * gradient * (0.28 * 6.0 * t * (1.0 - t) / shoreRange);
-        height *= attenuation;
+        // Same blend as ShoreMath.shoal: crests keep their height, troughs flatten over shallow ground.
+        float shoreRange = max(0.5, waves_shore_fade * 0.35), troughRange = max(0.5, waves_shore_fade);
+        float t = clamp(d / shoreRange, 0.0, 1.0), q = clamp(d / troughRange, 0.0, 1.0);
+        float crest = 0.72 + 0.28 * t * t * (3.0 - 2.0 * t), trough = 0.38 + 0.62 * q * q * (3.0 - 2.0 * q);
+        float crestSlope = 1.68 * t * (1.0 - t) / shoreRange, troughSlope = 3.72 * q * (1.0 - q) / troughRange;
+        float root = sqrt(height * height + 0.0225);
+        slope = slope * 0.5 * (crest + trough + (crest - trough) * height / root)
+            + gradient * 0.5 * ((crestSlope + troughSlope) * height + (crestSlope - troughSlope) * root);
+        height = 0.5 * ((crest + trough) * height + (crest - trough) * root);
         float reflectedPhase = d * 1.7 - waves_time * 1.9 + 0.7 * sin(phases[2] + phases[4]);
         float reflectedStrength = 0.22 * waves_reflection * exp(-d * 0.45) * smoothstep(0.0, 0.9, d);
         height += reflectedStrength * sin(reflectedPhase);

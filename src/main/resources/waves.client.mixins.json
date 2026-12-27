@@ -7,7 +7,7 @@
     "IrisTerrainMixin",
     "IrisReloadMixin",
     "IrisSamplersMixin",
-    "SodiumShaderMixin",
+    "SodiumShaderMixin", "SodiumPassMixin",
     "SodiumRendererMixin",
     "WaterMaterialMixin"
   ],
