@@ -3,6 +3,7 @@ in vec3 waves_source;
 in vec3 waves_surface;
 in vec3 waves_surface_normal;
 in vec3 waves_light;
+in float waves_crest;
 flat in float waves_is_water;
 uniform float waves_is_native;
 uniform float waves_amplitude;
@@ -41,14 +42,14 @@ vec4 waves_shade(vec4 color) {
     color.a = min(0.95, color.a + fresnel * 0.2);
     vec2 world = waves_surface.xz + vec2(waves_noise_x, waves_noise_z);
     float froth = waves_froth(world);
-    float crest = (waves_surface.y + waves_camera_y - (waves_sea_level - 0.111111)) / max(0.1, waves_amplitude);
+    float crest = waves_crest / max(0.1, waves_amplitude);
     // Whitecaps: streaks on the highest crests only, denser in a storm.
     float cover = 0.55 * smoothstep(0.42, 1.05, crest) * smoothstep(0.4, 1.4, waves_amplitude);
     if (waves_shore_enabled > 0.5) {
         vec2 local = waves_surface.xz - vec2(waves_field_origin_x, waves_field_origin_z);
-        float edge = min(min(local.x, local.y), min(128.0 - local.x, 128.0 - local.y));
+        float edge = min(min(local.x, local.y), min(512.0 - local.x, 512.0 - local.y));
         if (edge > 0.0) {
-            float d = max(0.0, texture(waves_shore_field, local / 128.0).r - 0.5);
+            float d = max(0.0, texture(waves_shore_field, local / 512.0).r * 12.0 - 0.5);
             cover = max(cover, waves_surf(d, crest) * smoothstep(1.0, 8.0, edge) * smoothstep(0.2, 1.3, waves_amplitude));
         }
     }

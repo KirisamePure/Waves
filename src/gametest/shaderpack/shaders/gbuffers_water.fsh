@@ -53,9 +53,9 @@ void main() {
         float foam = smoothstep(0.35, 0.8, crest) * smoothstep(0.43, 0.8, noise) * smoothstep(0.4, 1.4, waves_amplitude);
         if (waves_shore_enabled > 0.5) {
             vec2 local = waves_surface.xz - vec2(waves_field_origin_x, waves_field_origin_z);
-            float edge = min(min(local.x, local.y), min(128.0 - local.x, 128.0 - local.y));
+            float edge = min(min(local.x, local.y), min(512.0 - local.x, 512.0 - local.y));
             if (edge > 0.0) {
-                float d = max(0.0, texture2D(waves_shore_field, local / 128.0).r - 0.5);
+                float d = max(0.0, texture2D(waves_shore_field, local / 512.0).r * 12.0 - 0.5);
                 float band = exp(-d * 1.1) * smoothstep(1.0, 8.0, edge);
                 float surge = 0.5 + 0.5 * sin(waves_time * 1.6 - d * 1.9 + foam_noise(worldPattern) * 4.0);
                 foam += band * smoothstep(0.2, 0.8, noise + surge * 0.45) * smoothstep(0.3, 0.85, surge);

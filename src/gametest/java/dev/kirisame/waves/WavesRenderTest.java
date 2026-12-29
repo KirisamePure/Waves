@@ -100,7 +100,7 @@ public final class WavesRenderTest implements FabricClientGameTest {
                 if (!iris) require(slot == 3, "Native surface mask must use its reserved texture slot");
                 int binding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, dev.kirisame.waves.render.RunupSurface.textureId());
-                require(GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH) == 128, "Replacement mask was not uploaded");
+                require(GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH) == dev.kirisame.waves.render.RunupMesh.SIZE, "Replacement mask was not uploaded");
                 GL11.glBindTexture(GL11.GL_TEXTURE_2D, binding);
             } finally { org.lwjgl.opengl.GL13.glActiveTexture(previous); }
             WavesClient.LOGGER.info("SURFACE_MASK_GPU_PASS iris={} enabled={} samplerSlot={} seaCells={}", iris,

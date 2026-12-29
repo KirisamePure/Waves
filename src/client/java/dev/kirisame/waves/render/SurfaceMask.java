@@ -11,7 +11,7 @@ import org.lwjgl.system.MemoryUtil;
 /** Exact cell coverage for replacing original water geometry. Preserves Minecraft's pixel-store state. */
 final class SurfaceMask {
     private int texture;
-    int id() { if (texture == 0) upload(new byte[128 * 128]); return texture; }
+    int id() { if (texture == 0) upload(new byte[RunupMesh.SIZE * RunupMesh.SIZE]); return texture; }
     void upload(byte[] pixels) {
         int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         int pbo = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
@@ -28,7 +28,7 @@ final class SurfaceMask {
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
             buffer.put(pixels).flip();
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_R8, 128, 128, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, buffer);
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_R8, RunupMesh.SIZE, RunupMesh.SIZE, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, buffer);
         } finally {
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
             GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, pbo);

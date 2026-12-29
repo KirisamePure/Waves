@@ -46,7 +46,7 @@ final class BoundaryGpuTest {
             uniform(program, "waves_water_id", 1); uniform(program, "waves_camera_y", camera.y);
             uniform(program, "waves_sea_level", c.seaLevel); uniform(program, "waves_sea_only", c.seaLevelOnly ? 1 : 0);
             uniform(program, "waves_time", WavesClient.seconds() * c.speed);
-            uniform(program, "waves_shore_enabled", ShoreField.enabled());
+            uniform(program, "waves_shore_enabled", ShoreField.enabled()); uniform(program, "waves_sheet_radius", RunupSurface.sheetRadius());
             uniform(program, "waves_field_origin_x", ShoreField.originRelativeX()); uniform(program, "waves_field_origin_z", ShoreField.originRelativeZ());
             uniform(program, "waves_shore_fade", c.shoreFade); uniform(program, "waves_reflection", c.reflection);
             for (int i = 0; i < 8; i++) uniform(program, "waves_phase_" + i, WavesClient.phase(i));
@@ -54,15 +54,16 @@ final class BoundaryGpuTest {
             GL20.glUniform1i(GL20.glGetUniformLocation(program, "waves_shore_field"), 7);
             int position = GL20.glGetUniformLocation(program, "test_position");
             double maximum = 0; float[] result = new float[1];
-            for (int i = 0; i < 12; i++) {
-                int px = x + i % 4, pz = z + i / 4;
+            for (int i = 0; i < 212; i++) {
+                // The shared edge itself, then the surroundings out to 100 blocks, where crests settle at low coasts.
+                int px = i < 12 ? x + i % 4 : x + (i - 12) % 20 * 10 - 95, pz = i < 12 ? z + i / 4 : z + (i - 12) / 20 * 20 - 90;
                 GL20.glUniform3f(position, (float) (px - camera.x), (float) (c.seaLevel - .112111 - camera.y), (float) (pz - camera.z));
                 GL30.glBeginTransformFeedback(GL11.GL_POINTS); GL11.glDrawArrays(GL11.GL_POINTS, 0, 1); GL30.glEndTransformFeedback();
                 GL15.glGetBufferSubData(GL30.GL_TRANSFORM_FEEDBACK_BUFFER, 0, result);
                 maximum = Math.max(maximum, Math.abs(result[0] - RunupSurface.sampleOceanVertex(px, pz)));
             }
             if (maximum > .005) throw new AssertionError("CPU shore differs from current GPU ocean by " + maximum + " blocks");
-            WavesClient.LOGGER.info("OCEAN_BOUNDARY_GPU_PASS samples=12 maxError={}", maximum);
+            WavesClient.LOGGER.info("OCEAN_BOUNDARY_GPU_PASS samples=212 maxError={}", maximum);
             return maximum;
         } finally {
             if (!discard) GL11.glDisable(GL30.GL_RASTERIZER_DISCARD);

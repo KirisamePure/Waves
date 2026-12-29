@@ -23,6 +23,7 @@ uniform float waves_field_origin_x;
 uniform float waves_field_origin_z;
 uniform float waves_shore_fade;
 uniform float waves_reflection;
+uniform float waves_sheet_radius;
 
 float waves_length(int i) {
     if (i == 0) return 1.0;
@@ -64,13 +65,17 @@ float waves_phase(int i) {
     if (i == 6) return waves_phase_6;
     return waves_phase_7;
 }
-float waves_distance(vec2 relativePosition) {
+// Distance to rocks (x) and to low ground a crest could overtop (y). waves_field_size matches CoastField.SIZE.
+const float waves_field_size = 512.0;
+vec2 waves_distance(vec2 relativePosition) {
     vec2 local = relativePosition - vec2(waves_field_origin_x, waves_field_origin_z);
-    float edge = min(min(local.x, local.y), min(128.0 - local.x, 128.0 - local.y));
-    if (edge <= 0.0) return 12.0;
-    float distance = max(0.0, texture2D(waves_shore_field, local / 128.0).r - 0.5);
-    return mix(12.0, distance, smoothstep(1.0, 8.0, edge));
+    float edge = min(min(local.x, local.y), min(waves_field_size - local.x, waves_field_size - local.y));
+    if (edge <= 0.0) return vec2(12.0);
+    vec2 distance = max(vec2(0.0), texture2D(waves_shore_field, local / waves_field_size).rg * 12.0 - 0.5);
+    return mix(vec2(12.0), distance, smoothstep(1.0, 8.0, edge));
 }
+// Crest height before it settles at a distant shore, for the breaking foam there.
+float waves_open_rise = 0.0;
 vec4 waves_displace(vec4 vertex, vec3 normal, float material, out vec3 displacedNormal) {
     displacedNormal = normal;
     if (waves_amplitude <= 0.0 || waves_water_id < 0.0 || abs(material - waves_water_id) > 0.25) return vertex;
@@ -108,10 +113,17 @@ vec4 waves_displace(vec4 vertex, vec3 normal, float material, out vec3 displaced
     slope = slope * group + height * 0.25 * waves_irregularity * cos(groupPhase) * (gradients[6] - gradients[7]);
     height *= group;
 
+    vec2 shore = vec2(12.0), alongX = vec2(0.0), alongZ = vec2(0.0);
+    if (waves_shore_enabled > 0.5 || waves_sheet_radius >= 0.0) {
+        shore = waves_distance(vertex.xz);
+        if (min(shore.x, shore.y) < 11.0) {
+            alongX = (waves_distance(vertex.xz + vec2(1, 0)) - waves_distance(vertex.xz - vec2(1, 0))) * 0.5;
+            alongZ = (waves_distance(vertex.xz + vec2(0, 1)) - waves_distance(vertex.xz - vec2(0, 1))) * 0.5;
+        }
+    }
     if (waves_shore_enabled > 0.5) {
-        float d = waves_distance(vertex.xz);
-        vec2 gradient = vec2(waves_distance(vertex.xz + vec2(1, 0)) - waves_distance(vertex.xz - vec2(1, 0)),
-                             waves_distance(vertex.xz + vec2(0, 1)) - waves_distance(vertex.xz - vec2(0, 1))) * 0.5;
+        float d = shore.x;
+        vec2 gradient = vec2(alongX.x, alongZ.x);
         // Same blend as ShoreMath.shoal: crests keep their height, troughs flatten over shallow ground.
         float shoreRange = max(0.5, waves_shore_fade * 0.35), troughRange = max(0.5, waves_shore_fade);
         float t = clamp(d / shoreRange, 0.0, 1.0), q = clamp(d / troughRange, 0.0, 1.0);
@@ -127,7 +139,20 @@ vec4 waves_displace(vec4 vertex, vec3 normal, float material, out vec3 displaced
         slope += gradient * reflectedStrength * 1.7 * cos(reflectedPhase);
     }
     float strength = waves_amplitude * surface;
-    vertex.y += height * strength;
-    if (normal.y > 0.5) displacedNormal = normalize(vec3(-slope.x * strength, 1.0, -slope.y * strength));
+    float rise = height * strength;
+    slope *= strength;
+    waves_open_rise = rise;
+    if (waves_sheet_radius >= 0.0 && rise > 0.0) {
+        // Same as ShoreMath.settle: no open cut where nothing on land continues the crest.
+        float outside = smoothstep(waves_sheet_radius - 12.0, waves_sheet_radius, length(vertex.xz));
+        float t = clamp((shore.y - 0.6) / 7.4, 0.0, 1.0);
+        float settling = outside * (1.0 - t * t * (3.0 - 2.0 * t));
+        float decay = exp(-rise / 0.085), settled = 0.085 * (1.0 - decay);
+        slope = slope * (1.0 - settling * (1.0 - decay))
+            + vec2(alongX.y, alongZ.y) * (rise - settled) * outside * 6.0 * t * (1.0 - t) / 7.4;
+        rise = mix(rise, settled, settling);
+    }
+    vertex.y += rise;
+    if (normal.y > 0.5) displacedNormal = normalize(vec3(-slope.x, 1.0, -slope.y));
     return vertex;
 }

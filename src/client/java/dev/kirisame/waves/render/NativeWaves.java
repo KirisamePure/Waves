@@ -39,7 +39,7 @@ public final class NativeWaves {
         if (id.getPath().equals("blocks/block_layer_opaque.vsh")) {
             locations.clear();
             String declarations = resource("waves.glsl").replace("texture2D(", "texture(")
-                    + "\nout vec3 waves_source;\nout vec3 waves_surface;\nout vec3 waves_surface_normal;\nout vec3 waves_light;\nflat out float waves_is_water;\n";
+                    + "\nout vec3 waves_source;\nout vec3 waves_surface;\nout vec3 waves_surface_normal;\nout vec3 waves_light;\nout float waves_crest;\nflat out float waves_is_water;\n";
             source = source.replace("void main()", "#ifdef WAVES_WATER_PASS\n" + declarations + "#endif\nvoid main()");
             source = source.replace("vec3 position = _vert_position + translation;", """
                     vec3 position = _vert_position + translation;
@@ -51,6 +51,7 @@ public final class NativeWaves {
                     position = waves_displace(vec4(position, 1.0), vec3(0, 1, 0),
                         waves_is_water > 0.5 ? 1.0 : -1.0, waveNormal).xyz;
                     waves_surface = position;
+                    waves_crest = waves_open_rise;
                     waves_surface_normal = waveNormal;
                     #endif
                     """);
@@ -85,6 +86,7 @@ public final class NativeWaves {
         set(program, "waves_shore_enabled", ShoreField.enabled());
         set(program, "waves_field_origin_x", ShoreField.originRelativeX());
         set(program, "waves_field_origin_z", ShoreField.originRelativeZ());
+        set(program, "waves_sheet_radius", RunupSurface.sheetRadius());
         set(program, "waves_shore_fade", c.shoreFade);
         set(program, "waves_reflection", c.reflection);
         set(program, "waves_foam", c.enabled ? c.foam : 0);

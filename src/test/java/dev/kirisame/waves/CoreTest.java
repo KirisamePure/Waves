@@ -4,7 +4,10 @@ import dev.kirisame.waves.config.ConfigStore;
 import dev.kirisame.waves.config.WavesConfig;
 import dev.kirisame.waves.math.ShaderPatcher;
 import dev.kirisame.waves.math.WaveMath;
+import dev.kirisame.waves.render.RunupMesh;
+import dev.kirisame.waves.math.CoastField;
 import dev.kirisame.waves.math.ShoreMath;
+import dev.kirisame.waves.math.SwashSolver;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.slf4j.LoggerFactory;
@@ -21,15 +24,26 @@ public final class CoreTest {
 
     private static boolean close(double a, double b) { return Math.abs(a - b) < 1e-8; }
 
-    private static dev.kirisame.waves.math.SwashSolver channel(float[] bed) {
-        var flow = new dev.kirisame.waves.math.SwashSolver(bed.length);
-        for (int i = 0; i < bed.length; i++) { flow.ground[i] = bed[i]; flow.right[i] = i + 1 < bed.length ? i + 1 : -1; }
-        flow.sea[0] = true;
+    /** Node 0 of the bed is the ocean, which the solver stores last; bed index i > 0 is land node i - 1. */
+    private static SwashSolver channel(float[] bed, boolean coarse) {
+        int land = bed.length - 1;
+        var flow = new SwashSolver(coarse ? 0 : land, coarse ? land : 0, 1);
+        System.arraycopy(bed, 1, flow.ground, 0, land); flow.ground[land] = bed[0];
+        for (int i = 0; i < land; i++) flow.connect(i == 0 ? land : i - 1, i, coarse ? .5f : .25f, coarse);
+        if (coarse) java.util.Arrays.fill(flow.area, .25f);
+        flow.seal();
         return flow;
     }
-    private static void run(dev.kirisame.waves.math.SwashSolver flow, float tide, double seconds) {
-        flow.head[0] = tide;
-        for (int i = 0; i < seconds * 20; i++) { flow.beginTick(); flow.step(.025f, .25f, .7f); flow.step(.025f, .25f, .7f); }
+    private static void run(SwashSolver flow, float tide, double seconds) {
+        flow.head[flow.land] = tide;
+        for (int i = 0; i < seconds * 20; i++) flow.tick(.7f);
+    }
+    private static final int S = RunupMesh.SIZE;
+    /** Straight coast at x = 10: sea to the west, a beach half a block above it to the east. */
+    private static RunupMesh.Terrain beach(int originX, double playerX, double playerZ) {
+        boolean[] sea = new boolean[S * S]; float[] top = new float[S * S];
+        for (int i = 0; i < sea.length; i++) { sea[i] = originX + i % S < 10; top[i] = sea[i] ? Float.POSITIVE_INFINITY : 63; }
+        return new RunupMesh.Terrain(originX, -S / 2, playerX, playerZ, sea, top, new int[S * S], new int[S * S]);
     }
 
     public static void main(String[] args) throws Exception {
@@ -131,36 +145,82 @@ public final class CoreTest {
         check(ShoreMath.shoal(-1, 0, 3) > -.45 && ShoreMath.shoal(1, 0, 3) > .7, "shallow troughs stay above the bed while crests keep their height");
         check(close(ShoreMath.shoal(-.8, 9, 3), -.8) && close(ShoreMath.shoal(.8, 9, 3), .8), "open water shape is unchanged");
 
+        // Distant coasts: a settled crest stays under ground that starts 0.111 above still water.
+        boolean sealed = true, ordered = true;
+        for (double rise = .02; rise < 6; rise += .02) {
+            double settled = ShoreMath.settle(rise, ShoreMath.settling(0, 80, 54));
+            sealed &= settled < .11 && settled > 0; ordered &= settled <= rise && settled >= ShoreMath.settle(rise - .02, 1);
+        }
+        check(sealed && ordered, "crests at a distant low coast never rise above its edge");
+        check(close(ShoreMath.settle(2, ShoreMath.settling(0, 30, 54)), 2), "waves inside the shoreline sheet keep their height");
+        check(close(ShoreMath.settle(2, ShoreMath.settling(9, 80, 54)), 2) && close(ShoreMath.settle(-2, 1), -2), "distant open water and troughs are unchanged");
+        check(ShoreMath.settling(0, 80, -1) == 0, "settling is off without a shoreline sheet");
+
+        int fieldSize = CoastField.SIZE;
+        boolean[] rock = new boolean[fieldSize * fieldSize], low = new boolean[fieldSize * fieldSize];
+        rock[100 * fieldSize + 200] = true; low[300 * fieldSize + 50] = true;
+        var coast = new CoastField(-1000, 500, rock, low);
+        check(coast.solidCell(-800, 600) == 0 && coast.solidCell(-797, 600) == 3 && coast.solidCell(5000, 0) == ShoreMath.MAX_DISTANCE, "coast field is addressed in world blocks");
+        check(coast.lowDistance(-949.5, 800.5) == 0 && coast.lowDistance(-799.5, 600.5) == ShoreMath.MAX_DISTANCE - .5, "low ground is separate from rocks");
+        short[] texels = coast.texels();
+        check(texels[(100 * fieldSize + 200) * 2] == 0 && (texels[(100 * fieldSize + 200) * 2 + 1] & 65535) == 65535, "coast texels interleave rock and low-ground distance");
+
         // sea | low bank | high bank | low basin | low basin
         float[] bed = {-10, 1, 2, 0, 0};
-        var blocked = channel(bed); run(blocked, 1.5f, 4);
-        check(blocked.depth[1] > .3 && blocked.depth[2] == 0 && blocked.depth[3] == 0, "dry inland basin cannot create water below a blocking crest");
-        var over = channel(bed); over.head[0] = 2.5f; over.beginTick(); over.step(.025f, .25f, .7f);
-        check(over.depth[1] > 0 && over.depth[4] == 0, "an overtopping front travels inland instead of appearing everywhere at once");
-        run(over, 2.5f, 4);
-        check(over.depth[2] > 0 && over.depth[4] > 0, "overtopping feeds a connected run-up from the ocean");
-        check(over.head[0] == 2.5f && over.depth[0] == 0, "run-up never moves the original ocean boundary");
-        run(over, .5f, 25); // Even the two-block-deep basin soaks away.
-        check(over.depth[1] == 0 && over.depth[2] == 0 && over.depth[3] == 0 && over.depth[4] == 0, "a receding ocean drains the bank and leaves no inland pool");
-        check(over.wet[1] < 1 && over.wet[1] >= 0, "drained ground dries gradually");
+        for (boolean coarse : new boolean[]{false, true}) {
+            String label = coarse ? " (coarse)" : "";
+            var blocked = channel(bed, coarse); run(blocked, 1.5f, 4);
+            check(blocked.depth[0] > .3 && blocked.depth[1] == 0 && blocked.depth[2] == 0, "dry inland basin cannot create water below a blocking crest" + label);
+            var over = channel(bed, coarse); run(over, 2.5f, .05);
+            check(over.depth[0] > 0 && over.depth[3] == 0, "an overtopping front travels inland instead of appearing everywhere at once" + label);
+            run(over, 2.5f, 4);
+            check(over.depth[1] > 0 && over.depth[3] > 0, "overtopping feeds a connected run-up from the ocean" + label);
+            check(over.head[over.land] == 2.5f, "run-up never moves the original ocean boundary" + label);
+            run(over, .5f, 25); // Even the two-block-deep basin soaks away.
+            check(over.depth[0] == 0 && over.depth[1] == 0 && over.depth[2] == 0 && over.depth[3] == 0, "a receding ocean drains the bank and leaves no inland pool" + label);
+            check(over.wet[0] < 1 && over.wet[0] >= 0, "drained ground dries gradually" + label);
+        }
         float[] flat = new float[40]; flat[0] = -10;
-        var limited = channel(flat);
-        for (int i = 1; i < 40; i++) limited.sink[i] = i > 12 ? 7 : 0;
+        var limited = channel(flat, false);
+        for (int i = 0; i < 39; i++) limited.sink[i] = i > 11 ? 7 : 0;
         run(limited, .8f, 6);
-        check(limited.depth[4] > limited.depth[12] && limited.depth[39] < .02, "run-up thins out towards the configured reach");
+        check(limited.depth[3] > limited.depth[11] && limited.depth[38] < .02, "run-up thins out towards the configured reach");
+
         var random = new java.util.Random(4); boolean bounded = true;
-        var rough = new dev.kirisame.waves.math.SwashSolver(20 * 20);
-        for (int i = 0; i < 400; i++) {
-            rough.sea[i] = i % 20 < 3; rough.ground[i] = rough.sea[i] ? -10 : random.nextInt(3) * .5f;
-            rough.right[i] = i % 20 < 19 ? i + 1 : -1; rough.down[i] = i < 380 ? i + 20 : -1;
+        // Half fine, half coarse rough ground between two ocean strips.
+        var rough = new SwashSolver(200, 200, 40);
+        for (int i = 0; i < 400; i++) { rough.ground[i] = random.nextInt(3) * .5f; if (i >= 200) rough.area[i] = .25f; }
+        for (int part = 0; part < 2; part++) for (int i = part * 200; i < part * 200 + 200; i++) {
+            float spacing = part == 0 ? .25f : .5f;
+            if (i % 20 < 19) rough.connect(i, i + 1, spacing, part == 1);
+            if (i + 20 < (part == 0 ? 220 : 400)) rough.connect(i, i + 20, spacing, part == 1);
+            if (i < 20) rough.connect(400 + i, i, spacing, false);
+            if (i >= 380) rough.connect(40 + i, i, spacing, true);
         }
-        for (int step = 0; step < 4000; step++) {
-            for (int i = 0; i < 400; i++) if (rough.sea[i]) rough.head[i] = (float) (1.6 * Math.sin(step * .05 + i / 20 * .4));
-            if (step % 2 == 0) rough.beginTick();
-            rough.step(.025f, .25f, .7f);
-            for (int i = 0; i < 400; i++) bounded &= rough.depth[i] >= 0 && rough.depth[i] < 3 && rough.foam[i] >= 0 && rough.foam[i] <= 1;
+        rough.seal();
+        for (int tick = 0; tick < 2000; tick++) {
+            for (int i = 0; i < 40; i++) rough.head[400 + i] = (float) (1.6 * Math.sin(tick * .1 + i * .3));
+            rough.tick(.7f);
+            for (int i = 0; i < 400; i++) bounded &= rough.depth[i] >= 0 && rough.depth[i] < 3 && rough.foam(i, 1) >= 0 && rough.foam(i, 1) <= 1;
         }
-        check(bounded, "100 seconds of storm swash on rough ground stay finite, non-negative and bounded");
+        check(bounded, "100 seconds of storm swash across both resolutions stay finite, non-negative and bounded");
+
+        var settings = new RunupMesh.Settings(63, 5, false);
+        boolean[] beachRock = new boolean[fieldSize * fieldSize];
+        for (int i = 0; i < beachRock.length; i++) beachRock[i] = i % fieldSize - 256 >= 10;
+        var beachField = new CoastField(-256, -256, beachRock, beachRock);
+        var mesh = new RunupMesh(beach(-S / 2, 0, 0), settings, beachField, null);
+        check(mesh.radius() == 64 && mesh.flow().fine > 0 && mesh.flow().land > mesh.flow().fine, "the whole radius is covered with fine and coarse ground");
+        for (int i = 0; i < 80; i++) { mesh.updateOcean((x, z, d, l) -> 63.6, mesh.flow().head); mesh.flow().tick(.7f); }
+        int finePlace = mesh.landNode(10 * 4 + 2, 0, 63), coarsePlace = mesh.landNode(10 * 4 + 2, 50 * 4, 63);
+        check(mesh.flow().depth[finePlace] > .1 && mesh.flow().depth[coarsePlace] > .1, "the sea runs up at both resolutions");
+        check(Math.abs(mesh.flow().depth[finePlace] - mesh.flow().depth[coarsePlace]) < .08, "both resolutions reach a similar depth");
+        // Walking 30 blocks along the coast turns coarse ground fine and the other way round.
+        var moved = new RunupMesh(beach(-S / 2 + 8, 0, 30), settings, beachField, mesh);
+        moved.inherit(mesh.flow());
+        int samePlace = moved.landNode(10 * 4 + 2, 0, 63), refined = moved.landNode(10 * 4 + 2, 50 * 4, 63);
+        check(moved.flow().depth[samePlace] == mesh.flow().depth[finePlace] && moved.flow().depth[refined] == mesh.flow().depth[coarsePlace]
+                && refined < moved.flow().fine, "a rebuilt mesh continues the water of the previous one");
 
         WavesConfig config = new WavesConfig();
         config.amplitude = Double.NaN; config.speed = -1; config.wavelength = 0;

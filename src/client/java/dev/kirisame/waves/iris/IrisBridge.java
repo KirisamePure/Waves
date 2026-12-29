@@ -71,6 +71,7 @@ public final class IrisBridge {
         bind(holder, "waves_shore_enabled", ShoreField::enabled);
         bind(holder, "waves_field_origin_x", ShoreField::originRelativeX);
         bind(holder, "waves_field_origin_z", ShoreField::originRelativeZ);
+        bind(holder, "waves_sheet_radius", dev.kirisame.waves.render.RunupSurface::sheetRadius);
         bind(holder, "waves_shore_fade", () -> WavesClient.config.shoreFade);
         bind(holder, "waves_reflection", () -> WavesClient.config.reflection);
         bind(holder, "waves_foam", () -> WavesClient.config.enabled ? WavesClient.config.foam : 0);

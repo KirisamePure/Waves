@@ -1,15 +1,20 @@
 package dev.kirisame.waves.iris;
 
 import dev.kirisame.waves.WavesClient;
+import dev.kirisame.waves.math.CoastField;
 import dev.kirisame.waves.math.ShoreMath;
 import dev.kirisame.waves.math.WaveMath;
+import dev.kirisame.waves.render.RunupMesh;
+import dev.kirisame.waves.render.RunupSurface;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.registry.tag.FluidTags;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.shape.VoxelShapes;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.util.Util;
+import net.minecraft.util.math.ChunkPos;
 import net.minecraft.world.chunk.ChunkStatus;
 import net.minecraft.world.chunk.WorldChunk;
 import org.lwjgl.opengl.GL11;
@@ -19,26 +24,39 @@ import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryUtil;
 
-/** Nearby client collision field. Eight rows per tick keep scans off the frame's critical path. */
+/**
+ * Coastline around the player. Chunks are scanned once when they load and re-read in rotation, a few per tick;
+ * distances, the shoreline mesh and spray contacts are then built off the client thread and swapped in together.
+ */
 public final class ShoreField {
-    public static final int SIZE = 128;
-    private static final int ROWS_PER_TICK = 8;
-    private static final boolean[] solid = new boolean[SIZE * SIZE];
-    private static final boolean[] water = new boolean[SIZE * SIZE];
-    private static float[] distances;
-    private static final float[] groundTop = new float[SIZE * SIZE];
-    private static final boolean[] runupWater = new boolean[SIZE * SIZE];
-    // Inputs of the last completed scan. An unchanged shoreline skips uploads and mesh rebuilds.
-    private static final boolean[] lastSolid = new boolean[SIZE * SIZE], lastWater = new boolean[SIZE * SIZE], lastRunup = new boolean[SIZE * SIZE];
-    private static final float[] lastTop = new float[SIZE * SIZE];
-    private static long lastRebuild;
-    private static int lastSettings;
-    private static double centerX, centerZ;
-    /** The window moves in steps, so walking along a shore does not invalidate it every scan. */
-    private static final int WINDOW_STEP = 8;
-    private static int originX, originZ, scanX, scanZ, row, scanY;
+    public static final int SIZE = CoastField.SIZE;
+    private static final int CHUNKS = SIZE / 16;
+    /** Chunks within this range feed the shoreline sheet, so they also carry tint and light. */
+    private static final int NEAR = 5;
+    /** The mesh is rebuilt after the player has moved this far, the distance window after RECENTER. */
+    private static final double MESH_STEP = 8;
+    private static final int RECENTER = 24, REBUILD_TICKS = 10, APPEARANCE_TICKS = 40;
+    private static final long SCAN_NANOS = 500_000;
+    private static final double CONTACT_RADIUS = 28;
+
+    private static final Long2ObjectOpenHashMap<ShoreChunk> chunks = new Long2ObjectOpenHashMap<>();
+    /** Chunk offsets of the window, closest first. The first NEAR_COUNT cover the shoreline sheet. */
+    private static final int[][] OFFSETS = new int[CHUNKS * CHUNKS][];
+    private static final int NEAR_COUNT = (2 * NEAR + 1) * (2 * NEAR + 1), INNER_COUNT = 9;
+    static {
+        int n = 0;
+        for (int z = -CHUNKS / 2; z < CHUNKS / 2; z++) for (int x = -CHUNKS / 2; x < CHUNKS / 2; x++) OFFSETS[n++] = new int[]{x, z};
+        Arrays.sort(OFFSETS, java.util.Comparator.<int[]>comparingInt(o -> Math.max(Math.abs(o[0]), Math.abs(o[1])))
+                .thenComparingInt(o -> o[0] * o[0] + o[1] * o[1]));
+    }
+
+    private static CoastField field;
+    private static CompletableFuture<Result> pending;
+    private static boolean fieldDirty, meshDirty, appearanceDirty, failed;
+    private static long lastBuild;
+    private static int scanLevel, meshSettings, playerChunkX, playerChunkZ, loadCursor, innerCursor, nearCursor, farCursor;
     private static int texture;
-    private static boolean ready;
+    private static double centerX, centerZ;
     private static long ticks, impactCount;
     private static int contactCursor;
     private static final List<Contact> contacts = new ArrayList<>();
@@ -46,124 +64,173 @@ public final class ShoreField {
     private ShoreField() {}
 
     public static void reset() {
-        ready = false;
-        row = 0;
-        distances = null;
+        // A build still running belongs to the old world; dropping the reference discards its result.
+        pending = null;
+        field = null;
+        chunks.clear();
+        fieldDirty = meshDirty = appearanceDirty = false;
+        loadCursor = innerCursor = nearCursor = farCursor = 0;
+        lastBuild = -REBUILD_TICKS;
         contacts.clear();
         impactCount = 0;
         ticks = 0;
         dev.kirisame.waves.particle.SurfSound.reset();
         dev.kirisame.waves.particle.ShoreSpray.reset();
         dev.kirisame.waves.particle.StormWind.reset();
-        dev.kirisame.waves.render.RunupSurface.reset();
+        RunupSurface.reset();
     }
 
     public static void tick(MinecraftClient client) {
         if (client.world == null || client.player == null) return;
         ticks++;
-        if (row == 0) {
-            scanX = Math.floorDiv(client.player.getBlockX() + WINDOW_STEP / 2, WINDOW_STEP) * WINDOW_STEP - SIZE / 2;
-            scanZ = Math.floorDiv(client.player.getBlockZ() + WINDOW_STEP / 2, WINDOW_STEP) * WINDOW_STEP - SIZE / 2;
-            scanY = (int) Math.round(WavesClient.config.seaLevel);
-            Arrays.fill(solid, false);
-            Arrays.fill(water, false);
-            Arrays.fill(groundTop, Float.POSITIVE_INFINITY);
-            Arrays.fill(runupWater, false);
-        }
-        BlockPos.Mutable pos = new BlockPos.Mutable();
-        int end = Math.min(SIZE, row + ROWS_PER_TICK);
-        boolean runup = WavesClient.config.runupEnabled;
-        for (int z = row; z < end; z++) {
-            WorldChunk chunk = null; int chunkX = Integer.MIN_VALUE;
-            for (int x = 0; x < SIZE; x++) {
-                int wx = scanX + x, wz = scanZ + z;
-                if (wx >> 4 != chunkX) {
-                    chunkX = wx >> 4;
-                    chunk = client.world.getChunkManager().getChunk(chunkX, wz >> 4, ChunkStatus.FULL, false) instanceof WorldChunk loaded ? loaded : null;
-                }
-                if (chunk == null) continue;
-                scanColumn(client, chunk, pos, wx, wz, z * SIZE + x, runup);
+        scan(client.world, client.player.getBlockX() >> 4, client.player.getBlockZ() >> 4);
+        if (pending != null && pending.isDone()) {
+            var done = pending; pending = null;
+            try { apply(done.join()); }
+            catch (java.util.concurrent.CompletionException e) {
+                if (!failed) WavesClient.LOGGER.error("Could not build the shoreline", e.getCause());
+                failed = true;
             }
         }
-        row = end;
-        if (row == SIZE) {
-            row = 0;
-            finishScan(client);
-        }
+        if (pending == null) schedule(client);
         emitImpacts(client);
     }
 
-    private static void scanColumn(MinecraftClient client, WorldChunk chunk, BlockPos.Mutable pos, int x, int z, int index, boolean runup) {
-        pos.set(x, scanY - 1, z);
-        water[index] = chunk.getFluidState(pos).isIn(FluidTags.WATER);
-        // Solids intersecting the surface, plus very shallow rocks, react.
-        for (int y = scanY - 2; y <= scanY; y++) {
-            var state = chunk.getBlockState(pos.setY(y));
-            if (!state.isAir() && !state.getCollisionShape(client.world, pos).isEmpty()) { solid[index] = true; break; }
+    private static void scan(ClientWorld world, int chunkX, int chunkZ) {
+        int sea = (int) Math.round(WavesClient.config.seaLevel);
+        if (sea != scanLevel) { scanLevel = sea; chunks.clear(); fieldDirty = meshDirty = true; loadCursor = 0; }
+        if (chunkX != playerChunkX || chunkZ != playerChunkZ) {
+            playerChunkX = chunkX; playerChunkZ = chunkZ; loadCursor = 0;
+            chunks.values().removeIf(c -> Math.max(Math.abs(c.source.getPos().x - chunkX), Math.abs(c.source.getPos().z - chunkZ)) > CHUNKS / 2 + 3);
         }
-        if (!runup) return;
-        boolean covered = !isEmpty(client, chunk, pos.setY(scanY + 6));
-        for (int y = scanY + 5; y >= scanY - 2; y--) {
-            var state = chunk.getBlockState(pos.setY(y));
-            if (state.isAir()) { covered = false; continue; }
-            var shape = state.getCollisionShape(client.world, pos);
-            if (shape.isEmpty()) { covered = false; continue; }
-            if (covered) break;
-            if (shape == VoxelShapes.fullCube()) groundTop[index] = y + 1;
-            else {
-                var boxes = shape.getBoundingBoxes();
-                if (boxes.size() == 1) {
-                    var box = boxes.getFirst();
-                    if (box.minX <= .001 && box.minZ <= .001 && box.maxX >= .999 && box.maxZ >= .999) groundTop[index] = y + (float) box.maxY;
+        // New chunks first, closest to farthest, within a time budget.
+        long deadline = System.nanoTime() + SCAN_NANOS;
+        for (int i = 0; i < 128; i++) {
+            visit(world, loadCursor, false);
+            loadCursor = (loadCursor + 1) % OFFSETS.length;
+            if (System.nanoTime() > deadline) break;
+        }
+        // Then look for changed blocks: next to the player within half a second, elsewhere at leisure.
+        visit(world, innerCursor++ % INNER_COUNT, true);
+        for (int i = 0; i < 2; i++) visit(world, INNER_COUNT + nearCursor++ % (NEAR_COUNT - INNER_COUNT), true);
+        visit(world, NEAR_COUNT + farCursor++ % (OFFSETS.length - NEAR_COUNT), true);
+    }
+
+    private static void visit(ClientWorld world, int offset, boolean refresh) {
+        int x = playerChunkX + OFFSETS[offset][0], z = playerChunkZ + OFFSETS[offset][1];
+        long key = ChunkPos.toLong(x, z);
+        var old = chunks.get(key);
+        boolean detailed = offset < NEAR_COUNT;
+        if (!(world.getChunkManager().getChunk(x, z, ChunkStatus.FULL, false) instanceof WorldChunk chunk)) {
+            if (old != null) { chunks.remove(key); fieldDirty |= old.coastal; meshDirty |= detailed; }
+            return;
+        }
+        if (!refresh && old != null && old.source == chunk && (!detailed || old.color != null)) return;
+        var next = ShoreChunk.scan(world, chunk, scanLevel, detailed);
+        chunks.put(key, next);
+        if (old == null || !old.sameShape(next)) {
+            fieldDirty |= next.coastal || old != null && old.coastal;
+            meshDirty |= detailed;
+        } else if (detailed && !old.sameAppearance(next)) appearanceDirty = true;
+    }
+
+    private record Column(double x, double z, int nx, int nz) {}
+    private record Result(CoastField field, short[] texels, RunupMesh mesh, List<Column> contacts) {}
+
+    private static void schedule(MinecraftClient client) {
+        var c = WavesClient.config;
+        if (ticks - lastBuild < REBUILD_TICKS) return;
+        double px = client.player.getX(), pz = client.player.getZ();
+        int settings = java.util.Objects.hash(c.runupEnabled, c.runupReach, c.seaLevel, IrisBridge.shadersEnabled());
+        if (settings != meshSettings) { meshSettings = settings; meshDirty = true; }
+        boolean moved = Math.hypot(px - centerX, pz - centerZ) > MESH_STEP;
+        boolean recenter = field == null || Math.max(Math.abs(px - field.originX - SIZE / 2), Math.abs(pz - field.originZ - SIZE / 2)) > RECENTER;
+        if (!recenter && !fieldDirty && !meshDirty && !moved && !(appearanceDirty && ticks - lastBuild >= APPEARANCE_TICKS)) return;
+        boolean newField = recenter || fieldDirty;
+        int originX = !recenter ? field.originX : (Math.floorDiv((int) Math.floor(px) + 8, 16) - CHUNKS / 2) * 16;
+        int originZ = !recenter ? field.originZ : (Math.floorDiv((int) Math.floor(pz) + 8, 16) - CHUNKS / 2) * 16;
+        fieldDirty = meshDirty = appearanceDirty = false;
+        lastBuild = ticks; centerX = px; centerZ = pz;
+        // Scans are immutable, so the snapshot is only a grid of references.
+        var window = new ShoreChunk[CHUNKS * CHUNKS];
+        for (int i = 0; i < window.length; i++) window[i] = chunks.get(ChunkPos.toLong((originX >> 4) + i % CHUNKS, (originZ >> 4) + i / CHUNKS));
+        var current = field; var previous = RunupSurface.mesh();
+        var meshInput = c.runupEnabled ? new RunupMesh.Settings(c.seaLevel, c.runupReach, IrisBridge.shadersEnabled()) : null;
+        pending = CompletableFuture.supplyAsync(() -> build(window, originX, originZ, px, pz, newField ? null : current, meshInput, previous), Util.getMainWorkerExecutor());
+    }
+
+    /** Background thread. Touches only its arguments. */
+    private static Result build(ShoreChunk[] window, int originX, int originZ, double px, double pz, CoastField current,
+                                RunupMesh.Settings settings, RunupMesh previous) {
+        short[] texels = null;
+        if (current == null) {
+            boolean[] solid = new boolean[SIZE * SIZE], low = new boolean[SIZE * SIZE];
+            for (int c = 0; c < window.length; c++) {
+                if (window[c] == null || !window[c].coastal) continue;
+                int start = c / CHUNKS * 16 * SIZE + c % CHUNKS * 16;
+                for (int i = 0; i < 256; i++) {
+                    int flags = window[c].flags[i], at = start + (i >> 4) * SIZE + (i & 15);
+                    solid[at] = (flags & ShoreChunk.SOLID) != 0; low[at] = (flags & ShoreChunk.LOW) != 0;
                 }
             }
-            break;
+            current = new CoastField(originX, originZ, solid, low);
+            texels = current.texels();
         }
-        runupWater[index] = water[index] && (!solid[index] || groundTop[index] < scanY - .12f);
-    }
-    private static boolean isEmpty(MinecraftClient client, WorldChunk chunk, BlockPos pos) {
-        var state = chunk.getBlockState(pos);
-        return state.isAir() || state.getCollisionShape(client.world, pos).isEmpty();
+        RunupMesh mesh = null;
+        if (settings != null) {
+            int size = RunupMesh.SIZE, x0 = Math.floorDiv((int) Math.floor(px) + 4, 8) * 8 - size / 2, z0 = Math.floorDiv((int) Math.floor(pz) + 4, 8) * 8 - size / 2;
+            boolean[] sea = new boolean[size * size];
+            float[] top = new float[size * size];
+            int[] color = new int[size * size], light = new int[size * size];
+            Arrays.fill(top, Float.POSITIVE_INFINITY);
+            for (int i = 0; i < sea.length; i++) {
+                int x = x0 + i % size, z = z0 + i / size;
+                var chunk = chunkAt(window, originX, originZ, x, z);
+                if (chunk == null || chunk.color == null) continue;
+                int at = (z & 15) << 4 | x & 15;
+                sea[i] = (chunk.flags[at] & ShoreChunk.SEA) != 0; top[i] = chunk.top[at];
+                color[i] = chunk.color[at]; light[i] = chunk.light[at];
+            }
+            mesh = new RunupMesh(new RunupMesh.Terrain(x0, z0, px, pz, sea, top, color, light), settings, current, previous);
+        }
+        return new Result(current, texels, mesh, findContacts(window, originX, originZ, px, pz));
     }
 
-    private static void finishScan(MinecraftClient client) {
-        var c = WavesClient.config;
-        int settings = java.util.Objects.hash(c.runupEnabled, c.runupReach, c.seaLevel, dev.kirisame.waves.iris.IrisBridge.shadersEnabled());
-        double dx = client.player.getX() - centerX, dz = client.player.getZ() - centerZ;
-        boolean same = ready && originX == scanX && originZ == scanZ && settings == lastSettings
-                && Arrays.equals(solid, lastSolid) && Arrays.equals(water, lastWater);
-        boolean sameRunup = same && Arrays.equals(runupWater, lastRunup) && Arrays.equals(groundTop, lastTop);
-        // Refresh occasionally for light and biome color, and when the player nears the edge of the detailed area.
-        if (sameRunup && dx * dx + dz * dz < 16 && ticks - lastRebuild < 200) return;
-        lastRebuild = ticks; lastSettings = settings; centerX = client.player.getX(); centerZ = client.player.getZ();
-        System.arraycopy(solid, 0, lastSolid, 0, solid.length); System.arraycopy(water, 0, lastWater, 0, water.length);
-        System.arraycopy(runupWater, 0, lastRunup, 0, runupWater.length); System.arraycopy(groundTop, 0, lastTop, 0, groundTop.length);
-        if (!same) {
-            distances = ShoreMath.distances(solid, SIZE);
-            originX = scanX;
-            originZ = scanZ;
-            upload(distances);
-            ready = true;
+    private static List<Column> findContacts(ShoreChunk[] window, int originX, int originZ, double px, double pz) {
+        var found = new ArrayList<Column>();
+        int r = (int) CONTACT_RADIUS;
+        for (int z = (int) Math.floor(pz) - r; z <= pz + r; z++) for (int x = (int) Math.floor(px) - r; x <= px + r; x++) {
+            var chunk = chunkAt(window, originX, originZ, x, z);
+            if (chunk == null) continue;
+            int flags = chunk.flags[(z & 15) << 4 | x & 15];
+            if ((flags & ShoreChunk.WATER) == 0 || (flags & ShoreChunk.SOLID) != 0) continue;
+            double wx = x + .5, wz = z + .5, dx = wx - px, dz = wz - pz;
+            if (dx * dx + dz * dz > CONTACT_RADIUS * CONTACT_RADIUS) continue;
+            int nx = solidAt(window, originX, originZ, x - 1, z) - solidAt(window, originX, originZ, x + 1, z);
+            int nz = solidAt(window, originX, originZ, x, z - 1) - solidAt(window, originX, originZ, x, z + 1);
+            if (nx != 0 || nz != 0) found.add(new Column(wx, wz, nx, nz));
         }
-        rebuildContacts(client);
-        dev.kirisame.waves.render.RunupSurface.rebuild(client, groundTop, runupWater, SIZE, originX, originZ);
+        return found;
+    }
+    private static ShoreChunk chunkAt(ShoreChunk[] window, int originX, int originZ, int x, int z) {
+        int cx = x - originX >> 4, cz = z - originZ >> 4;
+        return cx < 0 || cz < 0 || cx >= CHUNKS || cz >= CHUNKS ? null : window[cz * CHUNKS + cx];
+    }
+    private static int solidAt(ShoreChunk[] window, int originX, int originZ, int x, int z) {
+        var chunk = chunkAt(window, originX, originZ, x, z);
+        return chunk != null && (chunk.flags[(z & 15) << 4 | x & 15] & ShoreChunk.SOLID) != 0 ? 1 : 0;
     }
 
-    private static void rebuildContacts(MinecraftClient client) {
-        // Keep recent contacts/cooldowns when the window did not move.
+    private static void apply(Result result) {
+        field = result.field;
+        if (result.texels != null) upload(result.texels);
+        RunupSurface.accept(result.mesh);
+        // Keep the cooldowns of contacts that are still there.
         var previous = new java.util.HashMap<Long, Long>();
         for (Contact contact : contacts) previous.put(contact.key(), contact.lastImpact);
         contacts.clear();
-        for (int z = 1; z < SIZE - 1; z++) for (int x = 1; x < SIZE - 1; x++) {
-            int i = z * SIZE + x;
-            if (!water[i] || solid[i]) continue;
-            double wx = originX + x + .5, wz = originZ + z + .5;
-            double dx = wx - client.player.getX(), dz = wz - client.player.getZ();
-            if (dx * dx + dz * dz > 28 * 28) continue;
-            int nx = (solid[i - 1] ? 1 : 0) - (solid[i + 1] ? 1 : 0);
-            int nz = (solid[i - SIZE] ? 1 : 0) - (solid[i + SIZE] ? 1 : 0);
-            if (nx == 0 && nz == 0) continue;
-            Contact contact = new Contact(wx, wz, nx, nz);
+        for (Column column : result.contacts) {
+            Contact contact = new Contact(column.x, column.z, column.nx, column.nz);
             contact.lastImpact = previous.getOrDefault(contact.key(), -100L);
             contacts.add(contact);
         }
@@ -219,7 +286,7 @@ public final class ShoreField {
     }
 
     public static double nearestContactDistance(MinecraftClient client) {
-        if (!ready || client.player == null) return Double.POSITIVE_INFINITY;
+        if (field == null || client.player == null) return Double.POSITIVE_INFINITY;
         double nearest = Double.POSITIVE_INFINITY;
         for (Contact contact : contacts) {
             double dx = contact.x - client.player.getX(), dz = contact.z - client.player.getZ();
@@ -229,54 +296,36 @@ public final class ShoreField {
         return nearest;
     }
 
-    public static double enabled() { return ready && WavesClient.config.shorelineEnabled ? 1 : 0; }
-    public static double originRelativeX() { return originX - MinecraftClient.getInstance().gameRenderer.getCamera().getPos().x; }
-    public static double originRelativeZ() { return originZ - MinecraftClient.getInstance().gameRenderer.getCamera().getPos().z; }
-    public static boolean ready() { return ready; }
+    public static double enabled() { return field != null && WavesClient.config.shorelineEnabled ? 1 : 0; }
+    public static double originRelativeX() { return (field == null ? 0 : field.originX) - MinecraftClient.getInstance().gameRenderer.getCamera().getPos().x; }
+    public static double originRelativeZ() { return (field == null ? 0 : field.originZ) - MinecraftClient.getInstance().gameRenderer.getCamera().getPos().z; }
+    public static boolean ready() { return field != null; }
     public static long impactCount() { return impactCount; }
     public static int contactCount() { return contacts.size(); }
 
-    public static double surfaceDistance(double x, double z) {
-        if (!ready || distances == null) return 12;
-        double localX = x - originX, localZ = z - originZ;
-        double edge = Math.min(Math.min(localX, localZ), Math.min(SIZE - localX, SIZE - localZ));
-        if (edge <= 0) return 12;
-        double gx = localX - .5, gz = localZ - .5;
-        int ix = (int) Math.floor(gx), iz = (int) Math.floor(gz);
-        double fx = gx - ix, fz = gz - iz;
-        double value = (distanceCell(ix, iz) * (1 - fx) + distanceCell(ix + 1, iz) * fx) * (1 - fz)
-                + (distanceCell(ix, iz + 1) * (1 - fx) + distanceCell(ix + 1, iz + 1) * fx) * fz;
-        double blend = Math.clamp((edge - 1) / 7, 0, 1);
-        blend = blend * blend * (3 - 2 * blend);
-        return 12 * (1 - blend) + Math.max(0, value - .5) * blend;
-    }
-    private static double distanceCell(int x, int z) {
-        return distances[Math.clamp(z, 0, SIZE - 1) * SIZE + Math.clamp(x, 0, SIZE - 1)];
-    }
-
-    public static double distanceAt(int x, int z) {
-        int gx = x - originX, gz = z - originZ;
-        if (!ready || gx < 0 || gz < 0 || gx >= SIZE || gz >= SIZE) return ShoreMath.MAX_DISTANCE;
-        return distances[gz * SIZE + gx];
-    }
+    /** Blocks to the nearest rock at the surface, as the shaders see it. */
+    public static double surfaceDistance(double x, double z) { return field == null ? ShoreMath.MAX_DISTANCE : field.solidDistance(x, z); }
+    /** Blocks to the nearest ground a crest could overtop. */
+    public static double lowDistance(double x, double z) { return field == null ? ShoreMath.MAX_DISTANCE : field.lowDistance(x, z); }
+    public static double distanceAt(int x, int z) { return field == null ? ShoreMath.MAX_DISTANCE : field.solidCell(x, z); }
 
     public static int textureId() {
         if (texture == 0) {
-            float[] empty = new float[SIZE * SIZE];
-            Arrays.fill(empty, ShoreMath.MAX_DISTANCE);
-            upload(distances == null ? empty : distances);
+            short[] empty = new short[SIZE * SIZE * 2];
+            Arrays.fill(empty, (short) 65535);
+            upload(field == null ? empty : field.texels());
         }
         return texture;
     }
 
-    private static void upload(float[] data) {
+    private static void upload(short[] data) {
         int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         int unpackBuffer = GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING);
         int alignment = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
         int rowLength = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH);
         int skipRows = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_ROWS);
         int skipPixels = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_PIXELS);
-        var buffer = MemoryUtil.memAllocFloat(data.length);
+        var buffer = MemoryUtil.memAllocShort(data.length);
         try {
             // Minecraft uploads atlases with non-default pixel-store state.
             // A tight client buffer must not inherit its stride or PBO binding.
@@ -286,13 +335,15 @@ public final class ShoreField {
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
             GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
             buffer.put(data).flip();
-            if (texture == 0) texture = GL11.glGenTextures();
+            boolean create = texture == 0;
+            if (create) texture = GL11.glGenTextures();
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_R32F, SIZE, SIZE, 0, GL11.GL_RED, GL11.GL_FLOAT, buffer);
+            if (create) GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RG16, SIZE, SIZE, 0, GL30.GL_RG, GL11.GL_UNSIGNED_SHORT, buffer);
+            else GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, SIZE, SIZE, GL30.GL_RG, GL11.GL_UNSIGNED_SHORT, buffer);
         } finally {
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
             GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, unpackBuffer);

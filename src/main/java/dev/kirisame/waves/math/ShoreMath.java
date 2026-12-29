@@ -50,4 +50,23 @@ public final class ShoreMath {
         double crest = attenuation(distance, fadeDistance), trough = troughAttenuation(distance, fadeDistance);
         return .5 * (crest + trough) * normalized + .5 * (crest - trough) * Math.sqrt(normalized * normalized + .0225);
     }
+
+    /** Blocks over which the outer part of the shoreline sheet hands over to settled waves. */
+    public static final double SHEET_FADE = 12;
+    private static final double SETTLED = .085;
+
+    /** How strongly a crest must settle: 1 at low ground outside the shoreline sheet, 0 offshore or inside it. */
+    public static double settling(double lowDistance, double viewDistance, double sheetRadius) {
+        if (sheetRadius < 0) return 0;
+        return smooth((viewDistance - sheetRadius + SHEET_FADE) / SHEET_FADE) * (1 - smooth((lowDistance - .6) / 7.4));
+    }
+
+    /**
+     * Without a sheet on land to continue it, a crest above the ground would end in an open cut at the block edge.
+     * Settle it just below the lowest possible ground, 0.111 above still water. Must match waves_displace in waves.glsl.
+     */
+    public static double settle(double rise, double settling) {
+        return rise <= 0 || settling <= 0 ? rise : rise + (SETTLED * (1 - Math.exp(-rise / SETTLED)) - rise) * settling;
+    }
+    private static double smooth(double t) { t = Math.clamp(t, 0, 1); return t * t * (3 - 2 * t); }
 }

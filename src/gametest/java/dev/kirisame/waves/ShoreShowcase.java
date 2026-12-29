@@ -37,6 +37,10 @@ final class ShoreShowcase {
         }
     }
     private static final Timer EXTRACT = new Timer("extract"), DRAW = new Timer("draw"), TICK = new Timer("tick");
+    private static void clear() { EXTRACT.count = DRAW.count = TICK.count = 0; }
+    private static void report(ClientGameTestContext context, String phase) {
+        context.runOnClient(client -> { WavesClient.LOGGER.info("SHOWCASE_PHASE {}", phase); EXTRACT.report(); DRAW.report(); TICK.report(); clear(); });
+    }
 
     private static void around(Event<?> event) {
         event.addPhaseOrdering(BEFORE, Event.DEFAULT_PHASE);
@@ -68,7 +72,7 @@ final class ShoreShowcase {
             WavesClient.config = new WavesConfig();
             WavesClient.config.transitionSeconds = .25;
             client.options.pauseOnLostFocus = false; client.options.hudHidden = true;
-            client.options.getViewDistance().setValue(6);
+            client.options.getViewDistance().setValue(10);
             if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris")) IrisTestSupport.disable();
             around(WorldRenderEvents.END_EXTRACTION); around(WorldRenderEvents.END_MAIN); around(ClientTickEvents.END_CLIENT_TICK);
             WorldRenderEvents.END_EXTRACTION.register(BEFORE, c -> EXTRACT.begin());
@@ -91,7 +95,7 @@ final class ShoreShowcase {
             context.waitFor(client -> client.world.getBlockState(new BlockPos(o.getX() + 40, 62, o.getZ())).isOf(Blocks.WATER), 1200);
             server.runOnServer(s -> {
                 var w = s.getOverworld(); var pos = new BlockPos.Mutable();
-                for (int x = -44; x < 24; x++) for (int z = -44; z < 44; z++) {
+                for (int x = -44; x < 24; x++) for (int z = -112; z < 112; z++) {
                     int top = top(x, z);
                     for (int y = 55; y <= 66; y++) {
                         BlockState state = y <= top ? (y >= 63 ? Blocks.STONE : Blocks.GRAVEL).getDefaultState()
@@ -102,24 +106,44 @@ final class ShoreShowcase {
                 }
             });
             context.waitFor(client -> client.world.getThunderGradient(1) > .99 && WavesClient.amplitude() > 1.55, 1800);
+            // Reloading the renderer while the edited chunks are still being meshed can leave stale sections behind.
+            context.waitTicks(40);
             if ("iris".equals(System.getenv("WAVES_SHOWCASE"))) { context.runOnClient(client -> IrisTestSupport.enableFixture()); context.waitTicks(20); }
             context.takeScreenshot("showcase-warmup");
             context.waitTicks(40);
             context.waitFor(client -> ShoreField.ready() && RunupSurface.candidateCount() > 0, 400);
-            double[][] views = {{-6, 67, 2, -50, 24}, {-9, 65, -14, -25, 12}, {8, 66, 6, 75, 16}};
+            // Position, yaw, pitch, field of view. The last two look at the coast beyond the detailed area.
+            double[][] views = {{-6, 67, 2, -50, 24, 70}, {8, 66, 6, 75, 16, 70}, {-24, 75, -72, -17, 10, 32}, {-20, 69, -62, -14, 3, 30}, {-34, 67.5, -60, -24, 2, 30}};
+            context.waitTicks(60);
+            context.runOnClient(client -> clear());
             for (int v = 0; v < views.length; v++) {
                 double[] p = views[v];
                 server.runCommand(String.format("tp @a %.1f %.1f %.1f %.1f %.1f", o.getX() + p[0], p[1], o.getZ() + p[2], p[3], p[4]));
-                context.waitTicks(20);
-                context.runOnClient(client -> ticks(4000));
+                int view = v;
+                // The last view uses the highest seas, seen over low ground: any open cut at the coast shows here.
+                context.runOnClient(client -> { client.options.getFov().setValue((int) p[5]); WavesClient.config.amplitude = view == views.length - 1 ? .7 : .32; });
+                context.waitTicks(100);
+                context.runOnClient(client -> { ticks(4000); clear(); });
                 // Frames follow ticks one by one: the wet front has history and must be animated, not jumped to.
-                for (int f = 0; f < 48; f++) {
+                for (int f = 0; f < 32; f++) {
                     context.waitTick();
                     context.takeScreenshot("showcase-v" + v + "-f" + (f < 10 ? "0" : "") + f);
                 }
+                report(context, "view" + v);
             }
+            context.runOnClient(client -> WavesClient.config.amplitude = .32);
+            // Walking along the coast keeps moving the detailed area.
+            context.runOnClient(client -> { client.options.getFov().setValue(70); client.player.setPosition(o.getX() - 4, 66, o.getZ() - 60); });
+            context.waitTicks(60);
+            context.runOnClient(client -> clear());
+            for (int i = 0; i < 240; i++) {
+                int step = i;
+                context.runOnClient(client -> client.player.setPosition(o.getX() - 4, 66, o.getZ() - 60 + step * .4));
+                context.waitTick();
+                if (i % 8 == 0) context.takeScreenshot("walk");
+            }
+            report(context, "walk");
             context.runOnClient(client -> {
-                EXTRACT.report(); DRAW.report(); TICK.report();
                 WavesClient.LOGGER.info("SHOWCASE_DONE candidates={} wet={} quads={}", RunupSurface.candidateCount(), RunupSurface.wetCount(), RunupSurface.lastDrawnQuads());
             });
         }
