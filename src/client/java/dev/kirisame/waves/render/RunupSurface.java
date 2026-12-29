@@ -70,9 +70,14 @@ public final class RunupSurface {
         MASK.upload(next.mask);
     }
     public static RunupMesh mesh() { return mesh; }
-    /** Horizontal distance from the camera at which waves have settled at low coasts, or -1 to leave them alone. */
+    /**
+     * Horizontal distance from the camera at which waves have settled at low coasts, or -1 when run-up is off.
+     * Independent of whether any coast is close enough for the sheet: far from all of them, every coast needs settling.
+     */
     public static double sheetRadius() {
-        if (replacementEnabled() < .5) return -1;
+        if (!wanted()) return -1;
+        // Nothing can be drawn on land yet, or at all with this shader pack.
+        if (mesh == null || !drawable()) return 0;
         var camera = MinecraftClient.getInstance().gameRenderer.getCamera().getPos();
         double drift = Math.hypot(camera.x - mesh.centerX, camera.z - mesh.centerZ);
         return Math.max(0, mesh.radius - Math.max(SHEET_MARGIN, drift + 1));
@@ -99,9 +104,14 @@ public final class RunupSurface {
     public static double originRelativeX() { return (mesh == null ? 0 : mesh.originX) - MinecraftClient.getInstance().gameRenderer.getCamera().getPos().x; }
     public static double originRelativeZ() { return (mesh == null ? 0 : mesh.originZ) - MinecraftClient.getInstance().gameRenderer.getCamera().getPos().z; }
     public static double replacementEnabled() {
+        return mesh != null && mesh.tiles.length > 0 && wanted() && drawable() ? 1 : 0;
+    }
+    private static boolean wanted() {
         var c = WavesClient.config;
-        return mesh != null && mesh.tiles.length > 0 && c.enabled && c.runupEnabled && WavesClient.amplitude() > 0
-                && (!IrisBridge.shadersEnabled() || (IrisBridge.active() && IrisBridge.surfaceReplacementSupported())) ? 1 : 0;
+        return c.enabled && c.runupEnabled && WavesClient.amplitude() > 0;
+    }
+    private static boolean drawable() {
+        return !IrisBridge.shadersEnabled() || IrisBridge.active() && IrisBridge.surfaceReplacementSupported();
     }
 
     private static double smooth(double a, double b, double v) {

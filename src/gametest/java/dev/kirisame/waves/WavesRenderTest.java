@@ -309,6 +309,21 @@ public final class WavesRenderTest implements FabricClientGameTest {
             context.waitTicks(40);
             context.runOnClient(client -> BoundaryGpuTest.verify(bankX - 1, bankZ));
             requireConnectedAnimation(context, "waves-native-jagged-shore");
+            // From a tower with no coast inside the shoreline sheet, crests must still settle at the bank.
+            context.runOnClient(client -> client.options.getViewDistance().setValue(8));
+            server.runCommand("tp @a " + (bankX - 74) + " 110 " + bankZ + " -90 30");
+            context.waitFor(client -> dev.kirisame.waves.render.RunupSurface.candidateCount() == 0 && ShoreField.distanceAt(bankX, bankZ) == 0, 600);
+            double highest = Double.NEGATIVE_INFINITY, open = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < 100; i++) {
+                context.waitTick();
+                highest = Math.max(highest, context.computeOnClient(client -> dev.kirisame.waves.render.RunupSurface.sampleOceanVertex(bankX, bankZ)));
+                open = Math.max(open, context.computeOnClient(client -> dev.kirisame.waves.render.RunupSurface.sampleOceanVertex(bankX - 20, bankZ)));
+            }
+            require(open > 63.3 && highest < 63, "A crest stands above a distant low coast: " + highest + ", open sea " + open);
+            context.runOnClient(client -> BoundaryGpuTest.verify(bankX - 1, bankZ));
+            WavesClient.LOGGER.info("DISTANT_COAST_PASS highest={} open={}", highest, open);
+            context.runOnClient(client -> client.options.getViewDistance().setValue(3));
+            server.runCommand("tp @a " + (bankX - 4) + " 68 " + (bankZ - 5) + " -35 35");
             server.runCommand("time set midnight");
             server.runCommand("weather thunder 600");
             context.waitTicks(60);

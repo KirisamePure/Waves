@@ -5,7 +5,7 @@ Minecraft **1.21.10 / Fabric / Java 21** 客户端海浪 Mod。**不需要 Iris�
 ## 安装
 
 1. 安装 Fabric Loader **≥0.17.3**、Fabric API **0.138.4+1.21.10**、Sodium **0.7.3**。
-2. 将 `waves-0.6.0.jar` 放入客户端 `mods/`。移除旧版 Waves JAR。
+2. 将 `waves-0.6.1.jar` 放入客户端 `mods/`。移除旧版 Waves JAR。
 3. 启动游戏即可起浪，不需要选择任何光影包。按 **O** 配置，快捷键可在原版按键绑定中修改。
 
 **只装客户端即可。服务器无需安装任何前置或 Waves。** 不注册服务器入口或自定义网络协议，不改变水流、游泳、浮力、船只和方块碰撞。
@@ -66,7 +66,7 @@ Minecraft **1.21.10 / Fabric / Java 21** 客户端海浪 Mod。**不需要 Iris�
 ./gradlew build
 ```
 
-产物：`build/libs/waves-0.6.0.jar`。需要 JDK 21。
+产物：`build/libs/waves-0.6.1.jar`。需要 JDK 21。
 
 云环境可使用 `bash tools/setup_cloud.sh`，或 `python3 tools/gradle_cloud.py build --no-daemon`。脚本使用可写缓存、已有网络代理及系统证书，不关闭 TLS 校验。
 

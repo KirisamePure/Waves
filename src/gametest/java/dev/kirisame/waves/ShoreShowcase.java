@@ -112,16 +112,20 @@ final class ShoreShowcase {
             context.takeScreenshot("showcase-warmup");
             context.waitTicks(40);
             context.waitFor(client -> ShoreField.ready() && RunupSurface.candidateCount() > 0, 400);
-            // Position, yaw, pitch, field of view. The last two look at the coast beyond the detailed area.
-            double[][] views = {{-6, 67, 2, -50, 24, 70}, {8, 66, 6, 75, 16, 70}, {-24, 75, -72, -17, 10, 32}, {-20, 69, -62, -14, 3, 30}, {-34, 67.5, -60, -24, 2, 30}};
+            // Position, yaw, pitch, field of view. The last ones look at distant coasts; the very last from a
+            // tower with no coast inside the detailed area at all. WAVES_VIEWS=5 runs a single view.
+            double[][] views = {{-6, 67, 2, -50, 24, 70}, {8, 66, 6, 75, 16, 70}, {-24, 75, -72, -17, 10, 32}, {-20, 69, -62, -14, 3, 30}, {-34, 67.5, -60, -24, 2, 30},
+                    {-118, 112, 0, -90, 24, 30}};
             context.waitTicks(60);
             context.runOnClient(client -> clear());
+            String only = System.getenv("WAVES_VIEWS");
             for (int v = 0; v < views.length; v++) {
+                if (only != null && Integer.parseInt(only) != v) continue;
                 double[] p = views[v];
                 server.runCommand(String.format("tp @a %.1f %.1f %.1f %.1f %.1f", o.getX() + p[0], p[1], o.getZ() + p[2], p[3], p[4]));
                 int view = v;
-                // The last view uses the highest seas, seen over low ground: any open cut at the coast shows here.
-                context.runOnClient(client -> { client.options.getFov().setValue((int) p[5]); WavesClient.config.amplitude = view == views.length - 1 ? .7 : .32; });
+                // The last views use the highest seas, seen over low ground: any open cut at the coast shows here.
+                context.runOnClient(client -> { client.options.getFov().setValue((int) p[5]); WavesClient.config.amplitude = view >= 4 ? .7 : .32; });
                 context.waitTicks(100);
                 context.runOnClient(client -> { ticks(4000); clear(); });
                 // Frames follow ticks one by one: the wet front has history and must be animated, not jumped to.
@@ -130,7 +134,9 @@ final class ShoreShowcase {
                     context.takeScreenshot("showcase-v" + v + "-f" + (f < 10 ? "0" : "") + f);
                 }
                 report(context, "view" + v);
+                context.runOnClient(client -> WavesClient.LOGGER.info("SHOWCASE_VIEW {} candidates={}", view, RunupSurface.candidateCount()));
             }
+            if (only != null) return;
             context.runOnClient(client -> WavesClient.config.amplitude = .32);
             // Walking along the coast keeps moving the detailed area.
             context.runOnClient(client -> { client.options.getFov().setValue(70); client.player.setPosition(o.getX() - 4, 66, o.getZ() - 60); });
