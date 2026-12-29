@@ -371,6 +371,14 @@ public final class WavesRenderTest implements FabricClientGameTest {
                 context.takeScreenshot("waves-iris-spray-closeup");
                 context.waitFor(client -> dev.kirisame.waves.render.RunupSurface.wetCount() > 0, 800);
                 context.takeScreenshot("waves-iris-runup-on");
+                require(context.computeOnClient(client -> dev.kirisame.waves.render.RunupSurface.packWater()
+                        && dev.kirisame.waves.render.RunupSurface.lastDrawnQuads() > 0), "The run-up sheet is not in the shader pack's water pass");
+                context.runOnClient(client -> WavesClient.config.runupPackWater = false);
+                context.takeScreenshot("waves-iris-runup-vanilla-water");
+                require(context.computeOnClient(client -> !dev.kirisame.waves.render.RunupSurface.packWater()
+                        && dev.kirisame.waves.render.RunupSurface.lastDrawnQuads() > 0), "Turning pack water off did not restore the separate sheet");
+                context.runOnClient(client -> { WavesClient.config.runupPackWater = true; SmoothNormalGpuTest.verify(); });
+                WavesClient.LOGGER.info("PACK_WATER_PASS");
                 requireSurfaceMask(context, true);
                 server.runCommand("tp @a " + (bankX - 3) + " 63.8 " + (bankZ - 4) + " -35 0");
                 context.waitTicks(8);

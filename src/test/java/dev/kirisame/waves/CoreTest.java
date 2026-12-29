@@ -130,6 +130,15 @@ public final class CoreTest {
                 Files.readString(Path.of("src/main/resources/assets/waves/shaders/surface_mask.glsl")));
         check(fragment.contains("waves_cell_covered(waves_replacement_pos.xz)") && fragment.contains("discard;"), "Iris fragment masks shore side walls while preserving surface tops");
         check(ShaderPatcher.patchFragment(fragment, "ignored").equals(fragment), "surface fragment patch is idempotent");
+        check(!fragment.contains("waves_smooth_derivative"), "packs without derivatives get no extra code");
+        String faceted = ShaderPatcher.patchFragment("#version 330 compatibility\nflat in vec3 normal; flat in int id; flat in vec3 light;\n// dFdx(a)\n"
+                + "void main(){ vec3 n = cross(dFdx(viewPos), dFdyFine (viewPos)); }", "");
+        check(faceted.contains("cross(waves_dFdx(viewPos), waves_dFdyFine (viewPos))") && faceted.contains("// dFdx(a)"), "position derivatives go through the smooth surface");
+        check(faceted.contains("vec3 waves_dFdx(vec3 p)") && faceted.contains("vec3 waves_dFdyFine(vec3 p)") && !faceted.contains("waves_dFdy("), "only the derivatives in use are wrapped");
+        check(!faceted.contains("flat in vec3 normal") && faceted.contains("flat in int id") && faceted.contains("flat in vec3 light"), "only normal frames stop being flat");
+        String tinted = "#version 330 compatibility\nflat out mat3 tbn;\nout vec4 tint;\nvoid main(){ tint = gl_Color; tbn[2] = gl_Normal; gl_Position = ftransform(); }";
+        check(ShaderPatcher.patch(tinted, library).contains("tint = waves_color") && !ShaderPatcher.patch(tinted, library).contains("flat out mat3"), "sheet film is kept out of the pack's occlusion");
+        check(ShaderPatcher.patch(tinted, library, false).contains("flat out mat3 tbn"), "extra shader stages keep their interface");
         float[][] input = {{0, 1}, {1, -1}, {0, -1}}, clipped = new float[8][2];
         int polygon = dev.kirisame.waves.math.SurfaceClip.clip(input, 3, 1, clipped);
         check(polygon == 3, "shore triangles are clipped at depth zero");

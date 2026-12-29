@@ -12,3 +12,12 @@ float waves_cell_covered(vec2 p) {
                max(texture2D(waves_surface_mask, uv + vec2(e.x, -e.y)).r,
                    texture2D(waves_surface_mask, uv + vec2(-e.x, e.y)).r));
 }
+// Thin water of the run-up sheet: film thickness and world position. The edge breaks up like a draining film.
+float waves_film_hash(vec2 p) { return fract(sin(dot(mod(p, 256.0), vec2(127.1, 311.7))) * 43758.5453); }
+bool waves_film_gap(vec3 film) {
+    vec2 p = film.yz * 4.0, i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float noise = mix(mix(waves_film_hash(i), waves_film_hash(i + vec2(1, 0)), f.x),
+                      mix(waves_film_hash(i + vec2(0, 1)), waves_film_hash(i + vec2(1, 1)), f.x), f.y);
+    return film.x < 0.04 + 0.7 * noise;
+}

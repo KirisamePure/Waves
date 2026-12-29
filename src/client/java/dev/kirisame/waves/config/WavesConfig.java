@@ -31,6 +31,8 @@ public final class WavesConfig {
     public double runupReach = 4;
     public double runupOpacity = .65;
     public double runupRetreat = .7;
+    /** Shade the sheet with the shader pack's own water. Has no effect without a pack. */
+    public boolean runupPackWater = true;
     public boolean windEnabled = true;
     public double windVolume = .7;
     public double windRain = .35;

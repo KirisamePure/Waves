@@ -75,6 +75,10 @@ public final class WavesScreen extends Screen {
             slider(left, top + 26, "runup_reach", 1, 8, () -> c.runupReach, v -> c.runupReach = v, "%.1f");
             slider(left + 152, top + 26, "runup_opacity", .1, 1, () -> c.runupOpacity, v -> c.runupOpacity = v, "%.2f");
             slider(left, top + 52, "runup_retreat", .05, 4, () -> c.runupRetreat, v -> c.runupRetreat = v, "%.2f s");
+            if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris")) {
+                button(left + 152, top + 52, 148, toggle("runup_pack_water", c.runupPackWater), () -> { c.runupPackWater = !c.runupPackWater; rebuild(); })
+                        .setTooltip(Tooltip.of(Text.translatable("tooltip.waves.runup_pack_water")));
+            }
         } else {
             button(left, top, 148, toggle("wind", c.windEnabled), () -> { c.windEnabled = !c.windEnabled; rebuild(); });
             button(left + 152, top, 148, toggle("wind_shelter", c.windShelter), () -> { c.windShelter = !c.windShelter; rebuild(); });
@@ -103,8 +107,8 @@ public final class WavesScreen extends Screen {
         return Text.translatable("option.waves." + key).append(": ").append(Text.translatable(enabled ? "options.on" : "options.off"));
     }
 
-    private void button(int x, int y, int w, Text text, Runnable action) {
-        addDrawableChild(ButtonWidget.builder(text, ignored -> action.run()).dimensions(x, y, w, 20).build());
+    private ButtonWidget button(int x, int y, int w, Text text, Runnable action) {
+        return addDrawableChild(ButtonWidget.builder(text, ignored -> action.run()).dimensions(x, y, w, 20).build());
     }
 
     private void slider(int x, int y, String key, double min, double max,

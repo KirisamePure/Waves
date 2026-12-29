@@ -34,8 +34,8 @@ public final class IrisBridge {
         } catch (IOException error) { throw new IllegalStateException(error); }
     }
 
-    public static String patch(String source) {
-        String result = ShaderPatcher.patch(source, LIBRARY);
+    public static String patch(String source, String geometry, String tessControl, String tessEval) {
+        String result = ShaderPatcher.patch(source, LIBRARY, !extraStage(geometry, tessControl, tessEval));
         if (result != source && result != null && !result.equals(source)) {
             patchedShaders++;
             WavesClient.LOGGER.debug("Patched Iris terrain vertex shader #{}", patchedShaders);
@@ -44,12 +44,17 @@ public final class IrisBridge {
     }
 
     public static String patchFragment(String fragment, String vertex, String geometry, String tessControl, String tessEval) {
-        if ((geometry != null && !geometry.isBlank()) || (tessControl != null && !tessControl.isBlank()) || (tessEval != null && !tessEval.isBlank())) {
+        if (extraStage(geometry, tessControl, tessEval)) {
             replacementSupported = false;
             return fragment;
         }
         if (vertex == null || !ShaderPatcher.patch(vertex, LIBRARY).contains("waves_original_main")) return fragment;
         return ShaderPatcher.patchFragment(fragment, dev.kirisame.waves.render.NativeWaves.resource("surface_mask.glsl"));
+    }
+
+    private static boolean extraStage(String... stages) {
+        for (String stage : stages) if (stage != null && !stage.isBlank()) return true;
+        return false;
     }
 
     public static boolean surfaceReplacementSupported() { return replacementSupported; }

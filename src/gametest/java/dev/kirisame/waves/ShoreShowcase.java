@@ -108,28 +108,39 @@ final class ShoreShowcase {
             context.waitFor(client -> client.world.getThunderGradient(1) > .99 && WavesClient.amplitude() > 1.55, 1800);
             // Reloading the renderer while the edited chunks are still being meshed can leave stale sections behind.
             context.waitTicks(40);
-            if ("iris".equals(System.getenv("WAVES_SHOWCASE"))) { context.runOnClient(client -> IrisTestSupport.enableFixture()); context.waitTicks(20); }
+            if ("iris".equals(System.getenv("WAVES_SHOWCASE"))) {
+                // WAVES_PACK=<zip> shows a third-party pack instead of the fixture. Such packs are never bundled.
+                String pack = System.getenv("WAVES_PACK");
+                context.runOnClient(client -> {
+                    if (pack == null) IrisTestSupport.enableFixture(); else IrisTestSupport.enableExternal(java.nio.file.Path.of(pack));
+                });
+                context.waitTicks(20);
+            }
+            if ("clear".equals(System.getenv("WAVES_WEATHER"))) { server.runCommand("weather clear"); server.runCommand("time set 3000"); context.waitTicks(120); }
             context.takeScreenshot("showcase-warmup");
-            context.waitTicks(40);
+            // Third-party packs take most of a second per software-rendered frame.
+            boolean slow = System.getenv("WAVES_PACK") != null;
+            context.waitTicks(slow ? 5 : 40);
             context.waitFor(client -> ShoreField.ready() && RunupSurface.candidateCount() > 0, 400);
-            // Position, yaw, pitch, field of view. The last ones look at distant coasts; the very last from a
-            // tower with no coast inside the detailed area at all. WAVES_VIEWS=5 runs a single view.
+            // Position, yaw, pitch, field of view. Views 2 to 4 look at distant coasts, 5 from a tower with no coast
+            // inside the detailed area at all, 6 and 7 along the open sea and the waterline. WAVES_VIEWS=5,6 runs only those.
             double[][] views = {{-6, 67, 2, -50, 24, 70}, {8, 66, 6, 75, 16, 70}, {-24, 75, -72, -17, 10, 32}, {-20, 69, -62, -14, 3, 30}, {-34, 67.5, -60, -24, 2, 30},
-                    {-118, 112, 0, -90, 24, 30}};
-            context.waitTicks(60);
+                    {-118, 112, 0, -90, 24, 30}, {3, 66.5, 30, 172, 12, 70}, {-1, 64.8, 10, -150, 14, 70}};
+            context.waitTicks(slow ? 5 : 60);
             context.runOnClient(client -> clear());
-            String only = System.getenv("WAVES_VIEWS");
+            String only = System.getenv("WAVES_VIEWS"), height = System.getenv("WAVES_AMPLITUDE");
+            int frames = System.getenv("WAVES_FRAMES") == null ? 32 : Integer.parseInt(System.getenv("WAVES_FRAMES"));
             for (int v = 0; v < views.length; v++) {
-                if (only != null && Integer.parseInt(only) != v) continue;
+                if (only != null && !Arrays.asList(only.split(",")).contains("" + v)) continue;
                 double[] p = views[v];
                 server.runCommand(String.format("tp @a %.1f %.1f %.1f %.1f %.1f", o.getX() + p[0], p[1], o.getZ() + p[2], p[3], p[4]));
                 int view = v;
                 // The last views use the highest seas, seen over low ground: any open cut at the coast shows here.
-                context.runOnClient(client -> { client.options.getFov().setValue((int) p[5]); WavesClient.config.amplitude = view >= 4 ? .7 : .32; });
-                context.waitTicks(100);
+                context.runOnClient(client -> { client.options.getFov().setValue((int) p[5]); WavesClient.config.amplitude = height != null ? Double.parseDouble(height) : view >= 4 ? .7 : .32; });
+                context.waitTicks(slow ? 40 : 100);
                 context.runOnClient(client -> { ticks(4000); clear(); });
                 // Frames follow ticks one by one: the wet front has history and must be animated, not jumped to.
-                for (int f = 0; f < 32; f++) {
+                for (int f = 0; f < frames; f++) {
                     context.waitTick();
                     context.takeScreenshot("showcase-v" + v + "-f" + (f < 10 ? "0" : "") + f);
                 }

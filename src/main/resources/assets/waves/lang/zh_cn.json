@@ -66,6 +66,8 @@
   "option.waves.runup": "岸上溢水",
   "option.waves.runup_reach": "溢水最远距离",
   "option.waves.runup_opacity": "薄水层可见度",
+  "option.waves.runup_pack_water": "使用光影水体",
+  "tooltip.waves.runup_pack_water": "开启光影时，岸上的水改用光影包自己的水面着色，与旁边的海水一致；此时“薄水层可见度”不起作用。关闭后恢复原版水贴图。没有光影时无影响。",
   "option.waves.runup_retreat": "退水时间",
   "option.waves.wind": "天气风声",
   "option.waves.wind_shelter": "室内及水下减弱",

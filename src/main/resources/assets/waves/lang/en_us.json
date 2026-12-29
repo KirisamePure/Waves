@@ -66,6 +66,8 @@
   "option.waves.runup": "Shore run-up",
   "option.waves.runup_reach": "Maximum run-up reach",
   "option.waves.runup_opacity": "Water sheet opacity",
+  "option.waves.runup_pack_water": "Shader pack water",
+  "tooltip.waves.runup_pack_water": "With a shader pack, shade water on land with the pack's own water, matching the sea beside it; the sheet opacity then has no effect. Off uses the vanilla water texture. No effect without a pack.",
   "option.waves.runup_retreat": "Retreat time",
   "option.waves.wind": "Weather wind",
   "option.waves.wind_shelter": "Shelter attenuation",

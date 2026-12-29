@@ -24,6 +24,9 @@ uniform float waves_field_origin_z;
 uniform float waves_shore_fade;
 uniform float waves_reflection;
 uniform float waves_sheet_radius;
+uniform float waves_sheet;
+uniform float waves_noise_x;
+uniform float waves_noise_z;
 
 float waves_length(int i) {
     if (i == 0) return 1.0;

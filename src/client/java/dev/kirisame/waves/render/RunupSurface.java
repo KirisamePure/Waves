@@ -2,6 +2,7 @@ package dev.kirisame.waves.render;
 
 import dev.kirisame.waves.WavesClient;
 import dev.kirisame.waves.iris.IrisBridge;
+import dev.kirisame.waves.iris.PackWaterSheet;
 import dev.kirisame.waves.iris.ShoreField;
 import dev.kirisame.waves.math.ShoreMath;
 import dev.kirisame.waves.math.SurfaceClip;
@@ -45,6 +46,7 @@ public final class RunupSurface {
     private static BufferAllocator allocator;
     private static int wetTiles, lastDrawn, connectedNodes;
     private static long drawnQuads;
+    private static boolean packWater, packFoam;
     private static double frameTime, frameAmplitude, frameCameraX, frameCameraZ;
     private static float[] renderHeight = new float[0], renderFoam = new float[0];
 
@@ -53,7 +55,7 @@ public final class RunupSurface {
     private static int[] frameColor = new int[0], frameLight = new int[0];
     private static byte[] frameParts = new byte[0], frameStep = new byte[0];
     private static int frameTiles;
-    private static final int PART_WATER = 1, PART_FOAM = 2, PART_WET = 4, PART_SPILL = 8;
+    private static final int PART_WATER = 1, PART_FOAM = 2, PART_WET = 4, PART_SPILL = 8, PART_SEA = 16;
     private static final float[][] input = new float[3][ATTRS], work = new float[8][ATTRS];
 
     private RunupSurface() {}
@@ -114,6 +116,32 @@ public final class RunupSurface {
         return !IrisBridge.shadersEnabled() || IrisBridge.active() && IrisBridge.surfaceReplacementSupported();
     }
 
+    /** Whether the shader pack should shade the sheet with its own water this frame. */
+    public static boolean usePackWater() {
+        return WavesClient.config.runupPackWater && frameTiles > 0 && IrisBridge.active();
+    }
+    public static float seaRelativeY() { return (float) (WavesClient.config.seaLevel - MinecraftClient.getInstance().gameRenderer.getCamera().getPos().y); }
+    public static void packWaterDrawn() { packWater = true; }
+    public static void packFoamDrawn() { packFoam = true; }
+    /** True when the last frame drew the sheet with the shader pack's water. */
+    public static boolean packWater() { return packWater; }
+    /** The sheet for the pack's water pass. The sea tiles next to land are left out: the sea already has that material. */
+    public static void emitPackWater() {
+        Sprite sprite = sprite(Identifier.ofVanilla("block/water_still"));
+        net.caffeinemc.mods.sodium.client.render.texture.SpriteUtil.markSpriteActive(sprite);
+        for (int t = 0; t < frameTiles; t++) {
+            if ((frameParts[t] & (PART_WATER | PART_SEA)) != PART_WATER) continue;
+            PackWaterSheet.style(frameColor[t], frameLight[t]);
+            surface(t, APRON, (p, repeat) -> {
+                float length = (float) Math.sqrt(1 + p[NX] * p[NX] + p[NZ] * p[NZ]);
+                for (int i = 0; i < repeat; i++) PackWaterSheet.vertex(p[0], p[1] + .003f, p[2], sprite.getFrameU(p[U]), sprite.getFrameV(p[V]),
+                        smooth(0, .05f, p[DEPTH]), p[NX] / length, 1 / length, p[NZ] / length);
+            });
+            if ((frameParts[t] & PART_SPILL) != 0) spill(t, (o, y, v, nx, nz) -> PackWaterSheet.vertex(frameNodes[o] + nx * .006f, frameNodes[o + y], frameNodes[o + 2] + nz * .006f,
+                    sprite.getFrameU(nx != 0 ? frameNodes[o + V] : frameNodes[o + U]), sprite.getFrameV(v), 1, nx, 0, nz));
+        }
+    }
+
     private static double smooth(double a, double b, double v) {
         double t = Math.clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t);
     }
@@ -172,7 +200,7 @@ public final class RunupSurface {
 
     public static void initialize() {
         WorldRenderEvents.END_EXTRACTION.register(context -> {
-            frameTiles = 0; wetTiles = 0; connectedNodes = 0;
+            frameTiles = 0; wetTiles = 0; connectedNodes = lastDrawn = 0; packWater = packFoam = false;
             if (replacementEnabled() > .5) {
                 var camera = context.camera().getPos(); var frustum = context.frustum();
                 extract(camera.x, camera.y, camera.z, context.tickCounter().getTickProgress(false), frustum);
@@ -180,19 +208,17 @@ public final class RunupSurface {
             context.worldState().setData(KEY, frameTiles > 0);
         });
         WorldRenderEvents.END_MAIN.register(context -> {
-            lastDrawn = 0;
             if (!Boolean.TRUE.equals(context.worldState().getData(KEY)) || frameTiles == 0) return;
             if (allocator == null) allocator = new BufferAllocator(1048576);
             var layer = waterLayer(); var matrix = context.matrices().peek();
             Sprite water = sprite(Identifier.ofVanilla("block/water_still")), damp = sprite(Identifier.ofVanilla("block/white_concrete"));
             net.caffeinemc.mods.sodium.client.render.texture.SpriteUtil.markSpriteActive(water);
-            Sprite[] foam = new Sprite[FOAM_LEVELS];
-            for (int i = 0; i < FOAM_LEVELS; i++) foam[i] = sprite(Identifier.of("waves", "block/foam_" + i));
+            Sprite[] foam = foamSprites();
             // Separate, already ordered batches: vanilla's per-quad centroid sort is slower and cannot tell
             // which of two coincident layers belongs on top.
             pass(layer, vertices -> drawDamp(vertices, matrix, damp));
-            pass(layer, vertices -> drawWater(vertices, matrix, water));
-            pass(layer, vertices -> drawFoam(vertices, matrix, foam));
+            if (!packWater) pass(layer, vertices -> drawWater(vertices, matrix, water));
+            if (!packFoam) pass(layer, vertices -> drawFoam(vertices, matrix, foam));
             drawnQuads += lastDrawn;
         });
     }
@@ -232,7 +258,7 @@ public final class RunupSurface {
             // Dry inland blocks are most of the mesh.
             if (!tile.sea && !wet && !damp(tile)) continue;
             reserve();
-            int start = frameTiles * TILE_FLOATS, parts = 0;
+            int start = frameTiles * TILE_FLOATS, parts = tile.sea ? PART_SEA : 0;
             for (int i = 0; i < NODES; i++) {
                 int index = tile.indices[i];
                 if (index < 0) continue;
@@ -327,11 +353,26 @@ public final class RunupSurface {
             if ((frameParts[t] & PART_WATER) == 0) continue;
             int color = frameColor[t], light = frameLight[t];
             surface(t, APRON, (p, repeat) -> { for (int i = 0; i < repeat; i++) emitWater(vertices, matrix, sprite, p, color, light); });
-            if ((frameParts[t] & PART_SPILL) != 0) spill(t, vertices, matrix, sprite, color, light);
+            if ((frameParts[t] & PART_SPILL) != 0) spill(t, (o, y, v, nx, nz) ->
+                    spillVertex(vertices, matrix, sprite, o, y, v, nx, nz, color, light, .55f * (float) WavesClient.config.runupOpacity));
         }
     }
 
     private static void drawFoam(VertexConsumer vertices, MatrixStack.Entry matrix, Sprite[] sprites) {
+        foam(sprites, (p, cover, u, v, light) -> vertices.vertex(matrix, p[0], p[1] + .006f, p[2]).color(226, 236, 242, (int) (235 * cover))
+                .texture(u, v).overlay(OverlayTexture.DEFAULT_UV).light(light).normal(matrix, 0, 1, 0));
+    }
+    /** Foam for the pack's cutout terrain pass: solid flakes that thin out by losing pixels instead of fading. */
+    public static void emitPackFoam() {
+        foam(foamSprites(), (p, cover, u, v, light) -> {
+            float length = (float) Math.sqrt(1 + p[NX] * p[NX] + p[NZ] * p[NZ]);
+            float lift = .008f + .0002f * (float) Math.sqrt(p[0] * p[0] + p[2] * p[2]);
+            PackWaterSheet.style(0xCED9DF, light);
+            PackWaterSheet.vertex(p[0], p[1] + lift, p[2], u, v, cover, p[NX] / length, 1 / length, p[NZ] / length);
+        });
+    }
+    private interface FoamEmitter { void vertex(float[] point, float cover, float u, float v, int light); }
+    private static void foam(Sprite[] sprites, FoamEmitter emitter) {
         double cameraX = MinecraftClient.getInstance().gameRenderer.getCamera().getPos().x;
         double cameraZ = MinecraftClient.getInstance().gameRenderer.getCamera().getPos().z;
         for (int t = 0; t < frameTiles; t++) {
@@ -343,13 +384,17 @@ public final class RunupSurface {
                 Sprite sprite = sprites[level]; float threshold = .04f + .3f * level;
                 foamLevel = threshold;
                 surface(t, FOAM, (p, repeat) -> {
-                    int alpha = (int) (235 * foamAlpha(p, threshold));
-                    for (int i = 0; i < repeat; i++) vertices.vertex(matrix, p[0], p[1] + .006f, p[2]).color(226, 236, 242, alpha)
-                            .texture(sprite.getFrameU(tileU + p[U] / FOAM_PERIOD), sprite.getFrameV(tileV + p[V] / FOAM_PERIOD))
-                            .overlay(OverlayTexture.DEFAULT_UV).light(light).normal(matrix, 0, 1, 0);
+                    float cover = foamAlpha(p, threshold);
+                    float u = sprite.getFrameU(tileU + p[U] / FOAM_PERIOD), v = sprite.getFrameV(tileV + p[V] / FOAM_PERIOD);
+                    for (int i = 0; i < repeat; i++) emitter.vertex(p, cover, u, v, light);
                 });
             }
         }
+    }
+    private static Sprite[] foamSprites() {
+        Sprite[] foam = new Sprite[FOAM_LEVELS];
+        for (int i = 0; i < FOAM_LEVELS; i++) foam[i] = sprite(Identifier.of("waves", "block/foam_" + i));
+        return foam;
     }
     private static float foamLevel;
     private static float foamAlpha(float[] p, float threshold) {
@@ -358,6 +403,7 @@ public final class RunupSurface {
         return smooth(threshold, threshold + .3f, p[FOAM] * (.7f + .55f * lip * p[APRON]));
     }
 
+    private interface SpillEmitter { void vertex(int node, int height, float v, float nx, float nz); }
     private interface Emitter { void vertex(float[] point, int repeat); }
 
     /** Walks the wet part of a tile. Full cells become one quad; cells on the waterline are clipped to it. */
@@ -418,7 +464,7 @@ public final class RunupSurface {
     }
 
     /** Backwash falling from the lip of a block down to the water or ground below it. */
-    private static void spill(int t, VertexConsumer vertices, MatrixStack.Entry matrix, Sprite sprite, int color, int light) {
+    private static void spill(int t, SpillEmitter emitter) {
         int step = frameStep[t];
         for (int side = 0; side < 4; side++) for (int k = 0; k < SUB; k += step) {
             // Ordered so the outward face is counter-clockwise.
@@ -429,11 +475,10 @@ public final class RunupSurface {
             float dropA = frameNodes[a + 1] - frameNodes[a + LOW], dropB = frameNodes[b + 1] - frameNodes[b + LOW];
             if (dropA < .03f || dropB < .03f || frameNodes[a + DEPTH] <= 0 || frameNodes[b + DEPTH] <= 0) continue;
             float nx = side == 2 ? -1 : side == 3 ? 1 : 0, nz = side == 0 ? -1 : side == 1 ? 1 : 0;
-            float alpha = .55f * (float) WavesClient.config.runupOpacity;
-            spillVertex(vertices, matrix, sprite, a, 1, 0, nx, nz, color, light, alpha);
-            spillVertex(vertices, matrix, sprite, a, LOW, Math.min(1, dropA), nx, nz, color, light, alpha);
-            spillVertex(vertices, matrix, sprite, b, LOW, Math.min(1, dropB), nx, nz, color, light, alpha);
-            spillVertex(vertices, matrix, sprite, b, 1, 0, nx, nz, color, light, alpha);
+            emitter.vertex(a, 1, 0, nx, nz);
+            emitter.vertex(a, LOW, Math.min(1, dropA), nx, nz);
+            emitter.vertex(b, LOW, Math.min(1, dropB), nx, nz);
+            emitter.vertex(b, 1, 0, nx, nz);
             lastDrawn++;
         }
     }
@@ -446,5 +491,8 @@ public final class RunupSurface {
                 .color(r, g, b, (int) (255 * alpha)).texture(sprite.getFrameU(across), sprite.getFrameV(v))
                 .overlay(OverlayTexture.DEFAULT_UV).light(light).normal(matrix, nx, 0, nz);
     }
-    public static void close() { MASK.close(); if (allocator != null) allocator.close(); allocator = null; reset(); }
+    public static void close() {
+        if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris")) PackWaterSheet.close();
+        MASK.close(); if (allocator != null) allocator.close(); allocator = null; reset();
+    }
 }
