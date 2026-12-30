@@ -68,6 +68,8 @@
   "option.waves.runup_opacity": "薄水层可见度",
   "option.waves.runup_pack_water": "使用光影水体",
   "tooltip.waves.runup_pack_water": "开启光影时，岸上的水改用光影包自己的水面着色，与旁边的海水一致；此时“薄水层可见度”不起作用。关闭后恢复原版水贴图。没有光影时无影响。",
+  "option.waves.runup_surge": "风暴拍岸水量",
+  "tooltip.waves.runup_surge": "风雨越大，浪头把越多的水推上岸，也能翻上比水面高一格的岸沿，退得也更慢。0 为只按浪高上岸。不改变海浪高度、溢水最远距离和渲染范围。",
   "option.waves.runup_retreat": "退水时间",
   "option.waves.wind": "天气风声",
   "option.waves.wind_shelter": "室内及水下减弱",

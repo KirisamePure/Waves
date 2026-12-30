@@ -183,7 +183,9 @@ public final class RunupSurface {
         if (mesh == null) return;
         if (replacementEnabled() < .5) { mesh.flow.clear(); return; }
         mesh.updateOcean(ocean(WavesClient.tickSeconds())::height, mesh.flow.head);
-        mesh.flow.tick((float) WavesClient.config.runupRetreat);
+        var c = WavesClient.config;
+        // Only the water on land is driven harder. The rendered sea, the mesh and its radius stay the same.
+        mesh.flow.tick((float) c.runupRetreat, (float) (c.seaLevel - .112111), (float) (c.runupSurge * smooth(.2, 1.1, WavesClient.amplitude())));
     }
 
     static RenderLayer waterLayer() {

@@ -12,17 +12,22 @@ import java.util.Arrays;
 public final class SwashSolver {
     public static final double TICK = .05;
     private static final float GRAVITY = 9.81f, FILM = .002f;
+    /** Full storm surf: extra crest height felt on land, extra height thrown at a ledge, thickest thrown layer, extra backwash time. */
+    private static final float PUSH = .15f, LIFT = 1.2f, JET = .5f, HOLD = 1;
     public final int count, fine, land;
     public final float[] ground, depth, previousDepth, wet;
     /** Ocean surface at sea nodes. Read-only for the solver: run-up never moves the original ocean edge. */
     public final float[] head;
     /** Fraction of the layer lost per second, on top of the configured drain. Grows towards the reach limit. */
     public final float[] sink;
+    /** The same during a full surge, when the ground is saturated and water gets further before it soaks away. */
+    public final float[] surgeSink;
     /** Horizontal area represented by a node. */
     public final float[] area;
     // Foam is stored as covered depth, so it moves and mixes with the water without extra passes.
     private final float[] foam, previousFoam, outflow;
 
+    private float surge, still, lift;
     private int edges, fineEdges;
     private int[] from = new int[64], to = new int[64];
     private float[] length = new float[64], bed, velocity, flux;
@@ -31,7 +36,7 @@ public final class SwashSolver {
         this.fine = fine; land = fine + coarse; count = land + sea;
         ground = new float[count]; head = new float[count];
         depth = new float[land]; previousDepth = new float[land]; wet = new float[land];
-        sink = new float[land]; area = new float[land];
+        sink = new float[land]; surgeSink = new float[land]; area = new float[land];
         foam = new float[land]; previousFoam = new float[land]; outflow = new float[land];
         Arrays.fill(area, .0625f);
     }
@@ -74,7 +79,16 @@ public final class SwashSolver {
     }
 
     /** @param retreat backwash time in seconds; larger values keep the sheet on land for longer */
-    public void tick(float retreat) {
+    public void tick(float retreat) { tick(retreat, 0, 0); }
+    /**
+     * @param still height of the undisturbed sea
+     * @param surge 0 for calm swash, 1 for full storm surf, up to 2: crests push water higher than they stand themselves,
+     *              and it drains and soaks away more slowly. Only the flow on land changes, not the rendered sea.
+     */
+    public void tick(float retreat, float still, float surge) {
+        if (surge > 0) for (int i = land; i < count; i++) if (head[i] > still) head[i] += PUSH * surge * (head[i] - still);
+        this.surge = Math.min(1, surge); this.still = still; lift = 1 + LIFT * surge;
+        retreat *= 1 + HOLD * surge;
         System.arraycopy(depth, 0, previousDepth, 0, land);
         System.arraycopy(foam, 0, previousFoam, 0, land);
         float half = (float) TICK / 2;
@@ -88,6 +102,10 @@ public final class SwashSolver {
         for (int e = firstEdge; e < lastEdge; e++) {
             int a = from[e], b = to[e];
             float layerA = Math.max(0, surface(a) - bed[e]), layerB = Math.max(0, surface(b) - bed[e]);
+            if (surge > 0) {
+                if (a >= land) layerA = Math.max(layerA, jet(head[a], bed[e]));
+                else if (b >= land) layerB = Math.max(layerB, jet(head[b], bed[e]));
+            }
             float layer = Math.max(layerA, layerB), spacing = length[e];
             flux[e] = 0;
             if (layer <= FILM) { velocity[e] = 0; continue; }
@@ -127,12 +145,17 @@ public final class SwashSolver {
         for (int i = first; i < last; i++) {
             float d = depth[i];
             float cover = d > 1e-5f ? Math.min(1, foam[i] / d) * foamDecay : 0;
-            d = d / (1 + dt * (drain + sink[i])) - .006f * dt;
+            d = d / (1 + dt * (drain + sink[i] + (surgeSink[i] - sink[i]) * surge)) - .006f * dt;
             if (!(d > FILM)) { d = 0; cover = 0; }
             else if (previousDepth[i] <= FILM) cover = Math.max(cover, .8f); // Churned leading edge.
             depth[i] = d; foam[i] = cover * d;
             wet[i] = d > .01f ? 1 : Math.max(0, wet[i] - dry);
         }
+    }
+
+    /** A crest hitting a ledge is thrown higher than it stands, as a thin layer that lands on top. */
+    private float jet(float head, float bed) {
+        return Math.min(JET * surge, .5f * ((head - still) * lift - (bed - still)));
     }
 
     private float surface(int i) { return i >= land ? head[i] : ground[i] + depth[i]; }

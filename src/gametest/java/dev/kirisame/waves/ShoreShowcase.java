@@ -51,6 +51,8 @@ final class ShoreShowcase {
         return Math.sin(x * .31 + 1.3 * Math.sin(z * .17)) + .7 * Math.sin(z * .43 + x * .19) + .5 * Math.sin(x * .83 - z * .71);
     }
 
+    /** WAVES_COAST=ledge: all land one block higher, straight out of the water. */
+    private static final boolean LEDGE = "ledge".equals(System.getenv("WAVES_COAST"));
     /** Top solid block: shelving bed, ragged shoreline, low terraces and a few boulders. */
     private static int top(int x, int z) {
         double s = x + 3.2 * Math.sin(z * .16) + 1.1 * bump(x, z);
@@ -58,6 +60,7 @@ final class ShoreShowcase {
         if (s > 9) return 59;
         if (s > 4) return 60;
         if (s > 0) return 61;
+        if (LEDGE) return 63;
         if (s > -8) return bump(x * 2.1, z * 1.7) > 1.75 ? 63 : 62;
         return bump(x * 1.3, z * 1.1) > 1.2 ? 64 : 63;
     }
@@ -71,6 +74,7 @@ final class ShoreShowcase {
         context.runOnClient(client -> {
             WavesClient.config = new WavesConfig();
             WavesClient.config.transitionSeconds = .25;
+            if (System.getenv("WAVES_SURGE") != null) WavesClient.config.runupSurge = Double.parseDouble(System.getenv("WAVES_SURGE"));
             client.options.pauseOnLostFocus = false; client.options.hudHidden = true;
             client.options.getViewDistance().setValue(10);
             if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris")) IrisTestSupport.disable();

@@ -119,6 +119,8 @@ public final class RunupMesh {
             // Uneven soaking breaks the reach limit into lobes instead of a line parallel to the blocks.
             double lobe = settings.reach * (.7 + .35 * noise((originX * SUB + gx) / 9.0, (originZ * SUB + gz) / 9.0));
             flow.sink[node] = 6 * smooth((float) (.6 * lobe), (float) lobe, (float) distance);
+            // The mesh ends one block past the reach, so even storm water must be gone by then.
+            flow.surgeSink[node] = 6 * smooth((float) (.8 * lobe), (float) Math.min(1.2 * lobe, settings.reach + .6), (float) distance);
             inherited[node] = previous == null ? -1 : previous.landNode(originX * SUB + gx, originZ * SUB + gz, ground[cell]);
         }
         for (Tile tile : tiles) for (int n = 0; n < NODES; n++) tile.indices[n] = between(tile, n) ? -1 : nodeGrid[cell(tile, n)];

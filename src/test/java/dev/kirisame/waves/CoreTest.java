@@ -214,6 +214,24 @@ public final class CoreTest {
         }
         check(bounded, "100 seconds of storm swash across both resolutions stay finite, non-negative and bounded");
 
+        // A crest .8 above still water in front of a ledge one block above it, then a trough.
+        float[] ledgeBed = {60, 64, 64, 64, 64, 64, 64, 64, 64};
+        var calmLedge = channel(ledgeBed, false); var stormLedge = channel(ledgeBed, false);
+        for (int i = 0; i < 20; i++) { calmLedge.head[calmLedge.land] = stormLedge.head[stormLedge.land] = 63.69f; calmLedge.tick(.7f, 62.89f, 0); stormLedge.tick(.7f, 62.89f, 1); }
+        check(calmLedge.depth[0] == 0 && stormLedge.depth[0] > .05 && stormLedge.depth[0] < .6, "storm crests throw a thin layer onto a one-block ledge, calm ones do not");
+        for (int i = 0; i < 400; i++) { stormLedge.head[stormLedge.land] = 62.5f; stormLedge.tick(.7f, 62.89f, 1); }
+        check(stormLedge.depth[0] == 0 && stormLedge.depth[7] == 0, "water thrown onto a ledge drains away again");
+        var plain = channel(ledgeBed, false); plain.head[plain.land] = 64.4f; var zero = channel(ledgeBed, false); zero.head[zero.land] = 64.4f;
+        for (int i = 0; i < 30; i++) { plain.tick(.7f); zero.tick(.7f, 62.89f, 0); }
+        check(java.util.Arrays.equals(plain.depth, zero.depth), "no surge leaves the calm flow unchanged");
+        boolean surgeBounded = true;
+        for (int tick = 0; tick < 2000; tick++) {
+            for (int i = 0; i < 40; i++) rough.head[400 + i] = (float) (1.6 * Math.sin(tick * .1 + i * .3));
+            rough.tick(.7f, 0, 2);
+            for (int i = 0; i < 400; i++) surgeBounded &= rough.depth[i] >= 0 && rough.depth[i] < 5;
+        }
+        check(surgeBounded, "the strongest surge stays finite, non-negative and bounded");
+
         var settings = new RunupMesh.Settings(63, 5, false);
         boolean[] beachRock = new boolean[fieldSize * fieldSize];
         for (int i = 0; i < beachRock.length; i++) beachRock[i] = i % fieldSize - 256 >= 10;
@@ -234,11 +252,11 @@ public final class CoreTest {
         WavesConfig config = new WavesConfig();
         config.amplitude = Double.NaN; config.speed = -1; config.wavelength = 0;
         config.rainMultiplier = 4; config.thunderMultiplier = 2;
-        config.runupReach = 100; config.windRain = .8; config.windThunder = .2; config.splashHeight = Double.NaN; config.splashSize = 8; config.soundVolume = 2; config.sounds = false;
+        config.runupReach = 100; config.runupSurge = 9; config.windRain = .8; config.windThunder = .2; config.splashHeight = Double.NaN; config.splashSize = 8; config.soundVolume = 2; config.sounds = false;
         config.sanitize();
         check(close(config.amplitude, .32) && config.speed == 0 && config.wavelength == 8, "sanitize nonfinite and out-of-range settings");
         check(config.thunderMultiplier == 4, "storm is never weaker than rain");
-        check(config.runupReach == 8 && config.windThunder == .8, "run-up reach and weather wind settings are bounded");
+        check(config.runupReach == 8 && config.runupSurge == 2 && config.windThunder == .8, "run-up reach and weather wind settings are bounded");
         check(config.splashHeight == 1 && config.splashSize == 3 && config.soundVolume == 1, "sanitize spray size, launch height and surf volume");
         Path directory = Files.createTempDirectory("waves-config-test-");
         Path file = directory.resolve("waves.json");

@@ -31,6 +31,8 @@ public final class WavesConfig {
     public double runupReach = 4;
     public double runupOpacity = .65;
     public double runupRetreat = .7;
+    /** How much harder storm waves throw water onto land. 0 keeps it at the height of the waves. */
+    public double runupSurge = 1;
     /** Shade the sheet with the shader pack's own water. Has no effect without a pack. */
     public boolean runupPackWater = true;
     public boolean windEnabled = true;
@@ -63,6 +65,7 @@ public final class WavesConfig {
         runupReach = bounded(runupReach, 4, 1, 8);
         runupOpacity = bounded(runupOpacity, .65, .1, 1);
         runupRetreat = bounded(runupRetreat, .7, .05, 4);
+        runupSurge = bounded(runupSurge, 1, 0, 2);
         windVolume = bounded(windVolume, .7, 0, 1);
         windRain = bounded(windRain, .35, 0, 1);
         windThunder = bounded(windThunder, 1, windRain, 2);

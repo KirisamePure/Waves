@@ -75,6 +75,7 @@ public final class WavesScreen extends Screen {
             slider(left, top + 26, "runup_reach", 1, 8, () -> c.runupReach, v -> c.runupReach = v, "%.1f");
             slider(left + 152, top + 26, "runup_opacity", .1, 1, () -> c.runupOpacity, v -> c.runupOpacity = v, "%.2f");
             slider(left, top + 52, "runup_retreat", .05, 4, () -> c.runupRetreat, v -> c.runupRetreat = v, "%.2f s");
+            slider(left, top + 78, "runup_surge", 0, 2, () -> c.runupSurge, v -> c.runupSurge = v, "%.2f×");
             if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris")) {
                 button(left + 152, top + 52, 148, toggle("runup_pack_water", c.runupPackWater), () -> { c.runupPackWater = !c.runupPackWater; rebuild(); })
                         .setTooltip(Tooltip.of(Text.translatable("tooltip.waves.runup_pack_water")));
